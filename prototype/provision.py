@@ -87,7 +87,17 @@ def pgctl(action):
         cmd += ["-m", "fast"]
     else:
         raise ValueError(action)
-    subprocess.run(cmd + [action], check=True)
+    # A long-lived server must not keep the calling PowerShell pipeline open.
+    with (HOME / "pgctl.log").open("ab") as log:
+        subprocess.run(
+            cmd + [action],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    print(f"pg_ctl {action} completed. See pgctl.log and postgres.log.")
 
 
 def provision():

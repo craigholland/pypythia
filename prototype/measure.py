@@ -13,6 +13,7 @@ from verify import (
     configure,
     events,
     finish,
+    kill,
     processes,
     record,
     run,
@@ -144,6 +145,45 @@ def gpu():
     stop()
 
 
+def gpu_loss():
+    """Kill a busy GPU worker without interrupting the backend or CPU reference."""
+    usage, memory = gpu_stats()
+    assert usage < 75 and memory < 24000
+    configure(2)
+    cli("start")
+    try:
+        d = call("gpu-on", timeout=30)
+        first = next(w["pid"] for w in d["workers"] if w["kind"] == "gpu")
+        cpu = submit("control", 72, 300)
+        key = submit("gpu-loss", 72, 300, "gpu")
+        with connection() as db:
+            until(
+                lambda: db.execute(
+                    "SELECT n FROM batches WHERE run_id=%s AND owner=%s AND n>=2", (key, first)
+                ).fetchone()
+            )
+        kill(d, first)
+        item = finish(key)
+        new = status()
+        second = next(w["pid"] for w in new["workers"] if w["kind"] == "gpu")
+        assert new["pid"] == d["pid"] and second != first
+        assert finish(cpu)["ranking"] == item["ranking"]
+        assert all(w in new["workers"] for w in d["workers"] if w["kind"] == "cpu")
+        record(
+            "gpu-loss",
+            backend=d["pid"],
+            lost=first,
+            replacement=second,
+            key=key,
+            attempts=item["attempts"],
+            completed=item["done"],
+            score=item["score"],
+        )
+    finally:
+        call("gpu-off")
+        stop()
+
+
 def storage():
     import hashlib
     import stat
@@ -223,4 +263,4 @@ def storage():
 if __name__ == "__main__":
     assert __debug__ and read("settings.json")["tests"]
     for suite in sys.argv[1:]:
-        {"speed": speed, "storage": storage, "gpu": gpu}[suite]()
+        {"speed": speed, "storage": storage, "gpu": gpu, "gpu-loss": gpu_loss}[suite]()

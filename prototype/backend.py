@@ -110,9 +110,11 @@ class Backend:
             if not main.poll(20):
                 raise ValueError(f"{kind} startup timeout")
             info = main.recv()
-        except (EOFError, ValueError) as e:
-            proc.kill()
+        except (EOFError, OSError, ValueError) as e:
+            if proc.is_alive():
+                proc.kill()
             proc.join(3)
+            main.close()
             raise ValueError(
                 f"{kind} worker unavailable. Check environment and extension version."
             ) from e
@@ -221,7 +223,7 @@ class Backend:
             pipe = w["pipe"]
             pid = w["info"]["pid"]
             kind = w["info"]["kind"]
-            if not w["proc"].is_alive():
+            if w.get("disconnected") or not w["proc"].is_alive():
                 if w["task"]:
                     self.store.lost(*w["task"])
                 event("lost", child=pid, task=w["task"])
@@ -238,10 +240,14 @@ class Backend:
                     self.replacements.append(now)
                     self.spawn(kind)
                 continue
-            if w["task"] and pipe.poll():
+            if w["task"]:
                 try:
+                    # On Windows, PeekNamedPipe can fail before the process handle signals.
+                    if not pipe.poll():
+                        continue
                     ident, n, result, elapsed = pipe.recv()
                 except EOFError, OSError:
+                    w["disconnected"] = True
                     continue
                 if (ident, n) != w["task"]:
                     raise ValueError("wrong batch returned")
@@ -261,9 +267,8 @@ class Backend:
                 try:
                     pipe.send("committed")
                 except OSError:
+                    w["disconnected"] = True
                     continue
-            if w["task"]:
-                continue
             if self.intent or (kind == "gpu" and not self.gpu):
                 self.retire(w)
                 continue
@@ -279,7 +284,7 @@ class Backend:
                 try:
                     pipe.send((ident, n, work, mode))
                 except OSError:
-                    continue
+                    w["disconnected"] = True
 
     def run(self):
         self.prepare()

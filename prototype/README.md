@@ -64,7 +64,7 @@ Use a **freshly initialized** home, with only its database running. The followin
 & $py -c "from common import read,write; write('settings.json',read('settings.json')|dict(tests=True))"
 & $py -u verify.py clients crashes controls quiet
 & $py -u measure.py speed
-& $py -u measure.py gpu       # only with the optional environment
+& $py -u measure.py gpu gpu-loss  # optional GPU only, includes deliberate worker loss
 & $py -u measure.py storage
 & $py -B lock_check.py arm
 # After arm exits, close clients, lock within five minutes and stay locked for 45 seconds.
