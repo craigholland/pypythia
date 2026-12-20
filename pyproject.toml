@@ -1,0 +1,33 @@
+[project]
+name = "pypythia"
+version = "0.1.0.dev0"
+requires-python = ">=3.15,<3.16"
+dependencies = [
+ "cryptography>=46", "grpcio==1.86.1", "grpcio-tools==1.86.1", "protobuf>=7.35.1,<8",
+ "psycopg[binary]>=3.3,<4", "pywin32>=311", "numpy>=2.4,<3",
+ "polars>=1.35", "pyarrow>=24", "psutil>=7.2"
+]
+
+[project.optional-dependencies]
+gpu = ["cupy-cuda12x>=14,<15"]
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.15", "mypy>=1.19"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+extend-exclude = ["pythia_api", "prototype", "frontend", "target"]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.mypy]
+ignore_missing_imports = true
+check_untyped_defs = true
+exclude = ["pythia_api/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

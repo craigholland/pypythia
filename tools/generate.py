@@ -1,0 +1,21 @@
+"""Generate ignored Python bindings in the root of this checkout."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+subprocess.run(
+    [
+        sys.executable,
+        "-m",
+        "grpc_tools.protoc",
+        "-Icontracts/proto",
+        "--python_out=.",
+        "--pyi_out=.",
+        "--grpc_python_out=.",
+        "contracts/proto/pythia_api/v1/platform.proto",
+    ],
+    cwd=root,
+    check=True,
+)

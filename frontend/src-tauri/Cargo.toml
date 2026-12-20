@@ -1,0 +1,13 @@
+[package]
+name = "pythia-desktop"
+version = "0.1.0-dev"
+edition = "2021"
+publish = false
+
+[dependencies]
+tauri = { version = "=2.13.0", features = ["custom-protocol"] }
+serde_json = "1"
+pythia-client = {path="../../client"}
+
+[build-dependencies]
+tauri-build = "=2.8.0"
