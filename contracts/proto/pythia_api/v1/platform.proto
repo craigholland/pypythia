@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package pythia.v1;
+
+// Health and a single synthetic storage/worker check. No strategy API yet.
+service Platform {
+  rpc GetHealth(Empty) returns (Health);
+  // Echo the observed launch in x-pythia-launch metadata on both mutations.
+  rpc SubmitDiagnostic(Submission) returns (Receipt);
+  rpc SetGpu(GpuRequest) returns (Health);
+}
+
+service Provider {
+  rpc GetCapabilities(Empty) returns (Capabilities);
+}
+
+message Empty {}
+message Capabilities {
+  uint32 contract_major = 1;
+  repeated string features = 2;
+  string instance = 3;
+}
+message Health {
+  uint32 contract_major = 1;
+  uint32 backend_pid = 2;
+  uint32 supervisor_pid = 3;
+  repeated uint32 cpu_pids = 4;
+  uint32 gpu_pid = 5;
+  bool gpu_configured = 6;
+  bool provider_enabled = 7;
+  bool provider_ready = 8;
+  string provider_status = 9;
+  repeated string features = 10;
+  string dataset = 11;
+  bool database_ready = 12;
+  string launch = 13;
+}
+message GpuRequest { bool enabled = 1; }
+message Submission {
+  string submission_id = 1;
+  string dataset = 2;
+  string executor = 3;
+}
+message Receipt {
+  string submission_id = 1;
+  uint64 row_count = 2;
+  uint64 checksum = 3;
+  uint32 worker_pid = 4;
+}
