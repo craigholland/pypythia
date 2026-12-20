@@ -1,0 +1,6 @@
+{
+ "productName":"PyPythia Probe", "identifier":"local.pypythia.feasibility",
+ "version":"0.0.0", "build":{"frontendDist":"ui"},
+ "app":{"withGlobalTauri":true,"windows":[{"title":"PyPythia | Windows feasibility","visible":false,"width":620,"height":445,"resizable":true}],"security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"}},
+ "bundle":{"active":false,"icon":[]}
+}

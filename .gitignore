@@ -1,0 +1,14 @@
+**/.venv*/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+**/target/
+**/gen/schemas/
+**/probe_pb2*.py
+*.log
+*.pem
+*.key
+*.parquet
+*.env
+*.pfx
+*.db

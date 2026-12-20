@@ -1,0 +1,17 @@
+syntax = "proto3";
+package proof.v1;
+
+service Research {
+  rpc Call(Request) returns (Snapshot);
+}
+
+message Request {
+  string action = 1;
+  string run_id = 2;
+  uint32 batches = 3;
+  uint32 work = 4;
+  string mode = 5;
+}
+
+// Small diagnostic snapshots only. Large datasets stay on disk.
+message Snapshot { string json = 1; }
