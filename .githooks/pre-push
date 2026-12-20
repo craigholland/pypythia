@@ -1,0 +1,27 @@
+#!/bin/sh
+# Opt-in, trusted checkouts only. Never take a script path from a remote ref.
+set -eu
+head=$(git rev-parse HEAD)
+check=no
+while read -r local_ref local_oid remote_ref remote_oid
+do
+    case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+    case "$local_oid" in 0000000000000000000000000000000000000000) continue ;; esac
+    if test "$local_oid" != "$head"; then
+        echo "Check out the branch being pushed so local checks cover its tip." >&2
+        exit 1
+    fi
+    check=yes
+done
+test "$check" = yes || exit 0
+unset $(git rev-parse --local-env-vars)
+if test -n "$(git status --porcelain)"; then
+    echo "Use a clean working tree to verify the outgoing commit." >&2
+    exit 1
+fi
+echo "Verifying $head locally" >&2
+pwsh -NoProfile -File ./tools/check.ps1
+test "$(git rev-parse HEAD)" = "$head" && test -z "$(git status --porcelain)" || {
+    echo "Checkout changed during verification. Retry from a clean revision." >&2
+    exit 1
+}

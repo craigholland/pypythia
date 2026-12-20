@@ -43,7 +43,10 @@ private checkout, account, package, credential or external coordination service.
   fixtures, stable ordering and explicit tolerances. Distinguish diagnostic checks
   from research acceptance.
 - Use `pwsh -NoProfile -File .\tools\check.ps1` for the locked build, Ruff, mypy,
-  ESLint, Prettier, Vitest, rustfmt, Clippy, Cargo and pytest. Run `-Live` for changes
+  ESLint, Prettier, Vitest, rustfmt, Clippy, Cargo and pytest. Verify the committed
+  revision locally before submitting or updating a PR. Report the tested SHA,
+  command, result and skips. Repeat on each new revision. No GitHub Actions or
+  hosted runners. Add `-Offline` for cached dependencies. Run `-Live` for changes
   to lifecycle, storage or transport. Report untested hardware explicitly. Add
   benchmarks separately when needed. Keep operational instructions in the README,
   focused guides in `docs/` when useful, and assignments in GitHub.

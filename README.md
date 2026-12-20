@@ -4,7 +4,7 @@ PyPythia is a local Windows research application. This development build exercis
 runtime with a fixed dataset of 65,536 integers. The desktop and CLI connect to the same
 backend. You can run the entire CPU path from this checkout alone.
 
-## Build and test
+## Local build and verification
 
 Use a short local path, Windows 11 x64, PowerShell 7.4+, CPython 3.15 x64, uv, Node 24
 with npm, stable Rust MSVC with rustfmt and Clippy, Visual Studio C++ Build Tools,
@@ -17,11 +17,28 @@ pwsh -NoProfile -File .\tools\check.ps1
 
 This installs the locked CPU dependencies in `.venv`, generates the Python API,
 checks types and formatting, builds the Vite bundle and both Rust clients, and runs
-the offline tests. Cargo generates its own bindings. After a schema edit, run
+the CPU tests without live services. Cargo generates its own bindings. After a schema edit, run
 `.venv\Scripts\python.exe tools\generate.py` and rebuild the Rust workspace.
 After UI edits, run `npm --prefix frontend run build` before
 `cargo build --workspace --locked`. Development executables refer to this checkout.
 Rebuild after moving it.
+
+Run this check locally on the committed revision before opening or updating a
+pull request. Use a clean checkout for review. Include the commit, command,
+result and any skipped suites in the PR. A nonzero exit means the check failed.
+Repeat after changes. There is no hosted build or upload.
+
+The first build can download dependencies. Once the uv, npm and Cargo caches
+are warm, add `-Offline` to require cached dependencies. A cache miss fails
+the run. Use the standard command to populate the caches after lockfile changes.
+
+For automatic verification on a trusted Windows checkout, run
+`git -c core.hooksPath=.githooks push` for one push. The optional pre-push
+hook checks a clean branch tip and stops the push on failure. To enable it
+for every push in this clone, first check for existing hooks and then use
+`git config --local core.hooksPath .githooks`. Undo with
+`git config --local --unset core.hooksPath`. Never run unreviewed code
+from outside contributors on a machine holding sensitive data.
 
 ## Run a local diagnostic
 
@@ -76,7 +93,7 @@ certificate lasts 14 days. Use a fresh disposable runtime after expiry.
 Set `PYPYTHIA_PGBIN` as above, then run `pwsh -NoProfile -File .\tools\check.ps1 -Live`.
 Tests create a separate temporary cluster, launch a hidden debug WebView, interrupt
 test processes and stop the cluster. Run in a normal interactive Windows session
-that permits child processes to detach. The hosted workflow runs the offline suite.
+that permits child processes to detach. Live checks also work with `-Offline`.
 
 For an optional CUDA 12.x installation, prepare a separate GPU environment before
 starting the backend. The CPU build has no CuPy requirement.

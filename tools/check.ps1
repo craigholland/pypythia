@@ -1,6 +1,6 @@
 #requires -Version 7.4
 [CmdletBinding()]
-param([switch]$Live, [switch]$Gpu)
+param([switch]$Live, [switch]$Gpu, [switch]$Offline)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($Gpu -and (-not $Live -or -not $env:PYPYTHIA_GPU_PYTHON)) {
@@ -8,6 +8,12 @@ if ($Gpu -and (-not $Live -or -not $env:PYPYTHIA_GPU_PYTHON)) {
 }
 if ($Live -and -not $env:PYPYTHIA_PGBIN) { throw 'Set PYPYTHIA_PGBIN first.' }
 if ($env:UV_PROJECT_ENVIRONMENT) { throw 'Unset UV_PROJECT_ENVIRONMENT for the CPU build.' }
+if ($Offline) {
+    $env:UV_OFFLINE = 'true'
+    $env:NPM_CONFIG_OFFLINE = 'true'
+    $env:CARGO_NET_OFFLINE = 'true'
+    $env:RUSTUP_AUTO_INSTALL = '0'
+}
 
 Push-Location -LiteralPath "$PSScriptRoot\.."
 try {
