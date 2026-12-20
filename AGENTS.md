@@ -37,7 +37,11 @@ private checkout, account, package, credential or external coordination service.
   Regenerate bindings locally. Commit manifests and locks together. Exclude generated
   bindings, binaries, runtime files, local paths, planning material, real market data,
   secrets and proprietary details from code, logs, issues and PRs.
-- Save immutable submission inputs and ID before the first RPC. Test lost replies,
+- Keep compatibility checks in the shared Rust client before each mutation.
+  Bind mutations to the authenticated launch. Status is read-only. Preserve
+  launch-specific stop intent and use both runtime locks for stale-state repair.
+  Exercise recovery with controlled clocks and disposable Windows processes.
+- Save immutable submission inputs and ID before the first submission RPC. Test lost replies,
   restarted clients, retries and conflicting requests. Version datasets and record
   parameters, seeds and numerical policy for future experiments. Use synthetic
   fixtures, stable ordering and explicit tolerances. Distinguish diagnostic checks

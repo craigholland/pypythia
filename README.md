@@ -88,6 +88,37 @@ runtime directory confidential. RPC uses loopback TLS with separate bearer token
 Any process with your Windows identity is within the trust boundary. The development
 certificate lasts 14 days. Use a fresh disposable runtime after expiry.
 
+### Recovery and compatibility
+
+The supervisor allows four unexpected failures. It waits 0.4, 0.8 and 1.6 seconds
+between attempts. A launch that misses the 40-second readiness deadline consumes
+an attempt. Invalid settings and incompatible required providers fail immediately.
+Only 60 continuous seconds of ready operation restore the automatic budget.
+This gives a slow Windows startup time to finish while keeping short-lived
+launches and long outages from earning more retries. Failure history survives
+operator stops and restarts. After a terminal failure, repair the reported cause,
+run `reset` to clear the budget and then `start`.
+
+| Status | Operator action |
+| --- | --- |
+| `stale` | The supervisor lock is free. Use `stop` to drain a surviving backend. If both locks are free, `reset` also repairs the record. Both leave the runtime stopped and preserve prior failures. Use `start` explicitly. |
+| `recovering` | Wait for supervision. Refresh status to see readiness or a failure reason. |
+| `unavailable` | Retry status. If health remains unavailable, use `stop` and inspect the log. |
+| `conflict` | Match the running deployment and API, or explicitly stop it before switching. |
+
+Status observes Windows byte locks and authenticated health without starting a
+process or rewriting state. Never kill a process using a PID from a saved file.
+Repair requires exclusive ownership of both runtime locks. Stop requests target
+one launch. After sign-out or reboot, start the database separately if needed.
+
+The CLI and desktop check the API major, launch and `ENABLE_PYTHIA_CORE`
+before submitting a diagnostic or changing GPU state. A temporary provider
+outage in a matching deployment still allows ordinary CPU diagnostics.
+Regenerate the bindings and rebuild both clients together after the v1 launch
+field change. Both mutation RPCs now require the current health response's
+`launch` in `x-pythia-launch` metadata. A replacement backend rejects an old
+request until the client reconnects and verifies the new launch.
+
 ## Live tests and optional acceleration
 
 Set `PYPYTHIA_PGBIN` as above, then run `pwsh -NoProfile -File .\tools\check.ps1 -Live`.

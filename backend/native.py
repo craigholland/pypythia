@@ -17,6 +17,11 @@ def take_lock(name):
     except OSError:
         f.close()
         return None
+    # A read of byte zero fails with ERROR_LOCK_VIOLATION while we own it.
+    # Observers need neither a write handle nor a competing lock.
+    if os.fstat(f.fileno()).st_size == 0:
+        f.write(b"1")
+        f.flush()
     return f
 
 

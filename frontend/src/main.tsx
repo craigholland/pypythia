@@ -43,7 +43,7 @@ function Diagram({ executor }: { executor: string }) {
   );
 }
 
-function App() {
+export function App() {
   const [s, set] = useState<Snapshot>({ state: "connecting" });
   const [error, showError] = useState("");
   const [busy, working] = useState(false);
@@ -55,17 +55,20 @@ function App() {
   );
   const [receipt, report] = useState<Receipt>();
   const locked = useRef(false);
+  const generation = useRef(0);
   const available = executors(s);
   const online = s.state === "running";
   const submitReady =
     available.includes(selection) && /^[a-zA-Z0-9_-]{1,60}$/.test(label);
   async function act(action: string) {
-    if (locked.current) return;
+    if (locked.current || (action === "diagnose" && !submitReady)) return;
+    generation.current++;
     locked.current = true;
     working(true);
     showError("");
     try {
       if (action === "diagnose") {
+        report(undefined);
         localStorage.setItem("request", label);
         localStorage.setItem("executor", selection);
         report(
@@ -111,12 +114,18 @@ function App() {
   useEffect(() => {
     const timer = setInterval(() => {
       if (locked.current || s.state === "connecting") return;
+      const poll = ++generation.current;
       invoke<Snapshot>("operate", { action: "status", label: "", executor: "" })
         .then((snapshot) => {
-          if (!locked.current) set(snapshot);
+          if (poll === generation.current) set(snapshot);
         })
         .catch(() => {
-          if (!locked.current) set({ state: "unavailable" });
+          if (poll === generation.current)
+            set({
+              state: "unavailable",
+              reason:
+                "Cannot reach backend. Refresh status or stop the backend.",
+            });
         });
     }, 4000);
     return () => clearInterval(timer);
@@ -178,18 +187,27 @@ function App() {
                 Restart
               </button>
             )}
-            {online ? (
+            {[
+              "running",
+              "stale",
+              "conflict",
+              "unavailable",
+              "starting",
+              "recovering",
+            ].includes(s.state) && (
               <button disabled={busy} onClick={() => act("stop")}>
                 Stop backend
               </button>
-            ) : s.state === "failed" ? (
+            )}
+            {["failed", "stale"].includes(s.state) && (
               <button disabled={busy} onClick={() => act("reset")}>
                 Reset after repair
               </button>
-            ) : (
+            )}
+            {["new", "stopped"].includes(s.state) && (
               <button
                 className="primary"
-                disabled={busy || !["new", "stopped"].includes(s.state)}
+                disabled={busy}
                 onClick={() => act("start")}
               >
                 Start backend
@@ -199,7 +217,7 @@ function App() {
         </div>
         {(error || s.reason) && (
           <div role="alert" className="mt-4 rounded-md bg-amber-100 p-3">
-            {error || s.reason}
+            {s.reason} {error}
           </div>
         )}
         <section className="metrics grid grid-cols-4">
@@ -237,6 +255,7 @@ function App() {
             <label className="grow">
               Request name
               <input
+                disabled={busy}
                 value={label}
                 maxLength={60}
                 onChange={(e) => {
@@ -247,6 +266,7 @@ function App() {
             </label>
             <button
               type="button"
+              disabled={busy}
               onClick={() => {
                 rename(shortName());
                 report(undefined);
@@ -257,6 +277,7 @@ function App() {
             <label>
               Worker
               <select
+                disabled={busy}
                 value={selection}
                 onChange={(e) => {
                   choose(e.target.value);
@@ -295,4 +316,5 @@ function App() {
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<App />);

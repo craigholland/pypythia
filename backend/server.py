@@ -44,6 +44,7 @@ class Platform(api.PlatformServicer):
         except psycopg.Error:
             ready = False
         return pb.Health(
+            launch=os.environ["PYPYTHIA_LAUNCH"],
             contract_major=MAJOR,
             backend_pid=os.getpid(),
             supervisor_pid=int(os.environ["PYPYTHIA_SUPERVISOR"]),
@@ -62,8 +63,16 @@ class Platform(api.PlatformServicer):
         authenticate(context)
         return self.health()
 
-    def SetGpu(self, request, context):
+    def check_launch(self, context):
         authenticate(context)
+        if (
+            dict(context.invocation_metadata()).get("x-pythia-launch")
+            != os.environ["PYPYTHIA_LAUNCH"]
+        ):
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Backend changed. Refresh status.")
+
+    def SetGpu(self, request, context):
+        self.check_launch(context)
         with self.lock:
             if self.draining:
                 context.abort(grpc.StatusCode.UNAVAILABLE, "Draining")
@@ -89,7 +98,7 @@ class Platform(api.PlatformServicer):
             return self.pool.compute(executor)
 
     def SubmitDiagnostic(self, request, context):
-        authenticate(context)
+        self.check_launch(context)
         task = Diagnostic(request.submission_id, request.dataset, request.executor)
         try:
             task.validate(self.dataset)
@@ -137,6 +146,10 @@ def main():
     lock = take_lock("backend")
     if not lock:
         raise ValueError("Another backend holds the runtime lock")
+    # A delayed child from before an operator reset cannot take over a new launch.
+    current = read("state.json")
+    if current["state"] != "starting" or current["launch"] != os.environ["PYPYTHIA_LAUNCH"]:
+        return
     contain()
     service = Platform()
     try:

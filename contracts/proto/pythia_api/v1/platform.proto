@@ -5,6 +5,7 @@ package pythia.v1;
 // Health and a single synthetic storage/worker check. No strategy API yet.
 service Platform {
   rpc GetHealth(Empty) returns (Health);
+  // Echo the observed launch in x-pythia-launch metadata on both mutations.
   rpc SubmitDiagnostic(Submission) returns (Receipt);
   rpc SetGpu(GpuRequest) returns (Health);
 }
@@ -32,6 +33,7 @@ message Health {
   repeated string features = 10;
   string dataset = 11;
   bool database_ready = 12;
+  string launch = 13;
 }
 message GpuRequest { bool enabled = 1; }
 message Submission {

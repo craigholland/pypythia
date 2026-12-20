@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 use std::{
     env, fs,
-    io::Write,
+    io::{Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
@@ -36,7 +36,39 @@ fn state(dir: &Path) -> Result<Value> {
     if !file.exists() {
         return Ok(json!({"state":"new"}));
     }
-    load(&file)
+    let info = load(&file)?;
+    if matches!(
+        info["state"].as_str(),
+        Some("starting" | "running" | "recovering")
+    ) {
+        if !owned(dir, "supervisor.lock")? {
+            let reason = if owned(dir, "backend.lock")? {
+                "Supervisor missing. Use stop to drain the remaining backend, then start."
+            } else {
+                "Supervisor missing. Use reset to confirm both processes are gone, then start."
+            };
+            return Ok(json!({"state":"stale","reason":reason}));
+        }
+        if info["state"] == "running" && !owned(dir, "backend.lock")? {
+            return Ok(json!({"state":"recovering","reason":"Waiting for the supervisor."}));
+        }
+    }
+    Ok(info)
+}
+
+// The Windows supervisor and backend hold exclusive byte-range locks. Read
+// without creating files, acquiring a lock or trusting a PID from an old session.
+fn owned(dir: &Path, name: &str) -> Result<bool> {
+    let mut file = match fs::File::open(dir.join(name)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    match file.read(&mut [0]) {
+        Err(e) if e.raw_os_error() == Some(33) => Ok(true), // ERROR_LOCK_VIOLATION
+        Err(e) => Err(e.into()),
+        Ok(_) => Ok(false),
+    }
 }
 
 fn control(action: &str) -> Result<()> {
@@ -122,61 +154,94 @@ async fn connect(dir: &Path) -> Result<PlatformClient<Channel>> {
     Ok(PlatformClient::new(channel))
 }
 
+fn conflict(health: &wire::Health, configured: &str, launch: &str) -> Option<&'static str> {
+    if health.contract_major != 1 {
+        return Some("Incompatible API. Stop the backend and use a compatible build.");
+    }
+    if launch.is_empty() || health.launch != launch {
+        return Some("Backend launch changed. Refresh status or stop the old backend.");
+    }
+    let required = match configured.to_ascii_lowercase().as_str() {
+        "true" => true,
+        "false" => false,
+        _ => return Some("ENABLE_PYTHIA_CORE must be true or false."),
+    };
+    // A disconnected provider is still the requested deployment.
+    (required != health.provider_enabled)
+        .then_some("Configuration conflict. Stop the running backend before switching deployments.")
+}
+
+fn for_launch<T>(dir: &Path, message: T, launch: &str) -> Result<tonic::Request<T>> {
+    let mut req = authenticated(dir, message)?;
+    req.metadata_mut()
+        .insert("x-pythia-launch", launch.parse()?);
+    Ok(req)
+}
+
+async fn probe(dir: &Path) -> Result<(PlatformClient<Channel>, wire::Health)> {
+    let mut client = connect(dir).await?;
+    let health = client
+        .get_health(authenticated(dir, Empty {})?)
+        .await?
+        .into_inner();
+    Ok((client, health))
+}
+
 pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value> {
     let dir = home()?;
+    let mut info = state(&dir)?;
     match action {
-        "start"|"stop"|"restart"|"reset"|"open"=>{
-            state(&dir)?;
+        "open" if info["state"] != "new" => {}
+        "start" | "stop" | "restart" | "reset" | "open" => {
             control(action)?;
+            info = state(&dir)?;
         }
-        "status"|"diagnose"|"gpu-on"|"gpu-off"=>{},
-        _=>return Err("Expected start, status, diagnose NAME [cpu|gpu|extension|extension-gpu], gpu-on, gpu-off, stop, restart or reset".into())
+        "status" | "diagnose" | "gpu-on" | "gpu-off" => {}
+        _ => return Err("Expected start, status, diagnose NAME [cpu|gpu|extension|extension-gpu], gpu-on, gpu-off, stop, restart or reset".into()),
     }
-    let info = state(&dir)?;
     if info["state"] != "running" {
         if matches!(action, "diagnose" | "gpu-on" | "gpu-off") {
-            return Err("Start the backend first".into());
+            return Err(info["reason"]
+                .as_str()
+                .unwrap_or("Start the backend first")
+                .to_owned()
+                .into());
         }
         return Ok(json!({"state":info["state"],"reason":info["reason"]}));
     }
+    let launch = info["launch"].as_str().unwrap_or_default();
+    let configured = env::var("ENABLE_PYTHIA_CORE").unwrap_or_else(|_| "false".into());
+    let (mut client, mut health) = match probe(&dir).await {
+        Ok(pair) => pair,
+        Err(err) if matches!(action, "status" | "open") => {
+            return Ok(json!({"state":"unavailable","reason":format!(
+                "Backend health unavailable ({err}). Retry status or use stop and inspect backend.log."
+            )}));
+        }
+        Err(err) => return Err(err),
+    };
+    if let Some(reason) = conflict(&health, &configured, launch) {
+        if matches!(action, "open" | "status") {
+            return Ok(json!({"state":"conflict","reason":reason}));
+        }
+        return Err(reason.into());
+    }
     if action == "diagnose" {
         let saved = prepare(&dir, label, executor)?;
-        let reply = connect(&dir)
-            .await?
-            .submit_diagnostic(authenticated(&dir, saved)?)
+        let reply = client
+            .submit_diagnostic(for_launch(&dir, saved, launch)?)
             .await?
             .into_inner();
         return Ok(serde_json::to_value(reply)?);
     }
-    let mut client = connect(&dir).await?;
-    let health = if matches!(action, "gpu-on" | "gpu-off") {
-        client
-            .set_gpu(authenticated(
-                &dir,
-                GpuRequest {
-                    enabled: action == "gpu-on",
-                },
-            )?)
+    if matches!(action, "gpu-on" | "gpu-off") {
+        let message = GpuRequest {
+            enabled: action == "gpu-on",
+        };
+        health = client
+            .set_gpu(for_launch(&dir, message, launch)?)
             .await?
-            .into_inner()
-    } else {
-        client
-            .get_health(authenticated(&dir, Empty {})?)
-            .await?
-            .into_inner()
-    };
-    if health.contract_major != 1 {
-        return Err("Incompatible API. Existing backend left running.".into());
-    }
-    if matches!(action, "start" | "open")
-        && health.provider_enabled
-            != env::var("ENABLE_PYTHIA_CORE")
-                .unwrap_or_default()
-                .eq_ignore_ascii_case("true")
-    {
-        return Err(
-            "Configuration conflict. Stop the running backend before switching deployments.".into(),
-        );
+            .into_inner();
     }
     let mut data = serde_json::to_value(health)?;
     data["state"] = json!("running");
@@ -186,6 +251,24 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_the_deployment_not_transient_readiness() {
+        let mut h = wire::Health {
+            contract_major: 1,
+            launch: "current".into(),
+            ..Default::default()
+        };
+        assert!(conflict(&h, "true", "current").is_some());
+        assert!(conflict(&h, "false", "current").is_none());
+        assert!(conflict(&h, "invalid", "current").is_some());
+        h.provider_enabled = true;
+        assert!(conflict(&h, "true", "current").is_none());
+        assert!(conflict(&h, "false", "current").is_some());
+        assert!(conflict(&h, "true", "stale").is_some());
+        h.contract_major += 1;
+        assert!(conflict(&h, "true", "current").is_some());
+    }
 
     #[test]
     fn saves_before_network_and_refuses_rebinding() -> Result<()> {
