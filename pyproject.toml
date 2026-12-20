@@ -1,6 +1,6 @@
 [project]
 name = "pypythia"
-version = "0.1.0.dev0"
+version = "0.1.0"
 requires-python = ">=3.15,<3.16"
 dependencies = [
  "cryptography>=46", "grpcio==1.86.1", "grpcio-tools==1.86.1", "protobuf>=7.35.1,<8",
