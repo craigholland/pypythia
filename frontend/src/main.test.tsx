@@ -103,6 +103,49 @@ test.each([true, false])(
   },
 );
 
+test("a failed GPU can be released without disabling other types", async () => {
+  snapshot = {
+    ...running,
+    gpu_enabled: true,
+    gpu_pid: 0,
+    provider_ready: true,
+    features: ["extension-gpu"],
+    worker_recovery: [
+      {
+        worker_type: "gpu",
+        reason: "Recovery attempt failed",
+        retry_after_seconds: 54,
+        available: false,
+      },
+      {
+        worker_type: "cpu",
+        reason: "Worker lost",
+        retry_after_seconds: 0,
+        available: true,
+      },
+    ],
+  };
+  await act(async () => root.render(<App />));
+  expect(view.textContent).toContain(
+    "GPU is unavailable. Recovery attempt failed. Automatic retry in 54s.",
+  );
+  expect(view.textContent).toContain("CPU has reduced capacity");
+  expect(view.textContent).toContain("Waiting for a replacement");
+  expect(button("Run check").disabled).toBe(false);
+  expect(
+    view.querySelector<HTMLOptionElement>('option[value="gpu"]')!.disabled,
+  ).toBe(true);
+  expect(
+    view.querySelector<HTMLOptionElement>('option[value="extension-gpu"]')!
+      .disabled,
+  ).toBe(false);
+  await act(async () => button("Release GPU").click());
+  expect(invoke).toHaveBeenCalledWith(
+    "operate",
+    expect.objectContaining({ action: "gpu-off" }),
+  );
+});
+
 test("conflict survives refresh, polling and out-of-order responses until corrected", async () => {
   await act(async () => root.render(<App />));
   invoke.mockReturnValueOnce(pending.promise);

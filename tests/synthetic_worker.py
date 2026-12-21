@@ -47,6 +47,11 @@ def main():
         dependency=synthetic_checksum.__file__,
     )
     Path(sys.argv[1]).write_text(json.dumps(proof))
+    hold = Path(sys.argv[1]).with_suffix(".hold")
+    if hold.exists():
+        hold.with_suffix(".waiting").touch()
+        while hold.exists():
+            time.sleep(0.05)
     respond(
         pb.Reply(
             identity=binding, pid=pid, ready=pb.Ready(capabilities=["diagnostic", "input-ref"])

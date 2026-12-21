@@ -20,7 +20,7 @@ class Platform(api.PlatformServicer):
         self.engine = engine
 
     def health(self):
-        cpu, gpu = self.engine.worker_pids()
+        pids, issues = self.engine.pool.inventory()
         ready = ledger.ready()
         features = self.engine.provider.features
         return pb.Health(
@@ -28,8 +28,15 @@ class Platform(api.PlatformServicer):
             contract_major=MAJOR,
             backend_pid=os.getpid(),
             supervisor_pid=int(os.environ["PYPYTHIA_SUPERVISOR"]),
-            cpu_pids=cpu,
-            gpu_pid=gpu[0] if gpu else 0,
+            cpu_pids=pids.get("cpu", []),
+            gpu_pid=pids["gpu"][0] if pids.get("gpu") else 0,
+            gpu_enabled="gpu" in pids,
+            worker_recovery=[
+                pb.WorkerRecovery(
+                    worker_type=kind, reason=reason, retry_after_seconds=seconds, available=active
+                )
+                for kind, reason, seconds, active in issues
+            ],
             gpu_configured="gpu" in self.engine.pool.commands,
             provider_enabled=self.engine.enabled,
             provider_ready=bool(features),

@@ -205,6 +205,25 @@ disconnect restarts the clock. If the budget runs out, status reports
 `provider retries exhausted`. Ordinary CPU diagnostics remain available.
 Repair the provider and restart the backend to try again.
 
+Worker recovery is independent of both budgets. Each type (`cpu`, `gpu`,
+`extension` and `extension-gpu`) shares a rolling history across its instances.
+During operation each lost worker or failed replacement counts once. A loss
+ages out after 60 seconds. The fourth loss in that window takes just that type
+out of service. The backend continues serving other types on the same launch.
+An already committed diagnostic can still replay its receipt.
+
+Check `status` or the desktop for the affected type and reason. In
+`worker_recovery`, `available` indicates whether another instance can serve
+work, and `retry_after_seconds` counts down to the next attempt. After 60
+seconds the backend starts one replacement. Zero means it is waiting for
+readiness. A failed probe starts another 60-second cooldown. Once ready,
+the worker can serve requests while any remaining capacity is restored.
+Retry an interrupted diagnostic with its saved name. If failures repeat,
+inspect the worker events in the backend JSONL log and repair the command
+or its environment. Stop cancels recovery. Releasing the GPU disables both
+GPU types even when a worker is missing. Re-enabling respects any remaining
+cooldown.
+
 | Status | Operator action |
 | --- | --- |
 | `stale` | The supervisor lock is free. Use `stop` to drain a surviving backend. If both locks are free, `reset` also repairs the record. Both leave the runtime stopped and preserve prior failures. Use `start` explicitly. |

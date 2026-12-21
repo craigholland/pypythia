@@ -50,16 +50,11 @@ class Engine:
             self.pool.close()
             self.provider.close()
 
-    def worker_pids(self):
-        cpu = [w.pid for w in self.pool.of_kind("cpu")]
-        gpu = [w.pid for w in self.pool.of_kind("gpu")]
-        return cpu, gpu
-
     def set_gpu(self, enabled: bool):
         with self.maintenance:
             if self.draining:
                 raise Draining("Draining")
-            active = [w for w in self.pool.workers if w.kind in {"gpu", "extension-gpu"}]
+            active = "gpu" in self.pool.targets
             if enabled and not active:
                 try:
                     kinds = ["gpu"]
@@ -71,7 +66,7 @@ class Engine:
                         "Check GPU worker commands, PYPYTHIA_GPU_PYTHON and CUDA"
                     ) from None
             elif not enabled and active:
-                self.pool.remove(*active)
+                self.pool.disable("gpu", "extension-gpu")
 
     def require_session(self, session: Session | None):
         if self.draining or (session is not None and session is not self.provider.active):

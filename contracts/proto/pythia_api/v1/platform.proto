@@ -55,6 +55,14 @@ message Health {
   string dataset = 11;
   bool database_ready = 12;
   string launch = 13;
+  repeated WorkerRecovery worker_recovery = 14;
+  bool gpu_enabled = 15;  // Requested even when the GPU process is being replaced.
+}
+message WorkerRecovery {
+  string worker_type = 1;
+  string reason = 2;
+  uint32 retry_after_seconds = 3;  // Zero while waiting for readiness.
+  bool available = 4;  // Other instances of this type can still serve requests.
 }
 message GpuRequest { bool enabled = 1; }
 message Submission {
