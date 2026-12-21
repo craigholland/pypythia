@@ -141,6 +141,24 @@ records the version, relative path and SHA-256 checksum in
 `Manifests/<version>.json`. The checksum identifies the version. Repeating
 a publication cannot overwrite an existing version.
 
+A publisher holds an exclusive, delete-on-close Windows file in Staging for
+that version. A competing publisher can retry after the handle closes. If
+publication stops before the manifest appears, rerun the same publish command.
+It resumes an empty directory or a lone matching file after verification.
+An existing manifest always blocks republication. Leave unexpected files or
+links in place for inspection. The active version changes only on activation.
+
+**Synthetic Parquet v1**
+
+This schema names the format. The SHA-256 digest identifies the exact file
+bytes separately. Publishers and workers verify the digest, then decode those
+same bytes. Require exactly one signed Int64 column named `x` and 65,536 rows
+in file order. Required and optional Parquet fields are both compatible with
+v1. No value may be null. Row `i` (zero-based) equals `offset + i` with a
+starting offset in `0..2147483647`. Reject extra columns, casts, omissions,
+duplicates and reordering before computation. The original manifest format
+and existing valid versions remain unchanged.
+
 ```powershell
 $a = (& $cli status | ConvertFrom-Json).dataset
 $b = & $python -m backend.database publish --offset 1
