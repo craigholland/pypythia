@@ -7,25 +7,33 @@ from dataclasses import dataclass
 
 import grpc
 
+from backend.adapters.database import tls_identity
+from backend.adapters.paths import credential
+from backend.adapters.rpc import MAJOR, channel
+from backend.adapters.runtime import read
+from backend.domain.diagnostic import Grant
 from pythia_api.v1 import launch_pb2 as launch
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
 
-from .database import tls_identity
-from .paths import credential
-from .rpc import MAJOR, channel
-from .runtime import read
-
 
 @dataclass(frozen=True, repr=False)
 class Session:
+    """Inbound authentication material for exactly one negotiated provider process."""
+
     launch: str
     instance: str
     token: str
-    features: tuple[str, ...]
+    grant: Grant
+
+    @property
+    def features(self) -> tuple[str, ...]:
+        """Return worker types authorized for this authenticated instance."""
+        return self.grant.features
 
 
 def bootstrap(dataset: str) -> launch.ProviderLaunch:
+    """Issue fresh TLS material, instance identity and separate tokens for both RPC directions."""
     settings = read("settings.json")
     key, cert = tls_identity()
     return launch.ProviderLaunch(
@@ -44,8 +52,11 @@ def bootstrap(dataset: str) -> launch.ProviderLaunch:
 
 
 def negotiate(pipe, data: launch.ProviderLaunch) -> pb.Capabilities:
+    """Deliver the confidential launch on stdin and bound the authenticated capability probe."""
+
     # A provider that never reads stdin must not delay the handshake deadline.
     def deliver():
+        """Close the one-use pipe even if the provider exits during bootstrap."""
         try:
             with pipe:
                 pipe.write(data.SerializeToString())
@@ -70,6 +81,7 @@ def negotiate(pipe, data: launch.ProviderLaunch) -> pb.Capabilities:
 def validate(
     data: launch.ProviderLaunch, cap: pb.Capabilities, configured: set[str], limit: int
 ) -> Session:
+    """Bind an instance grant only after matching identity, worker types and resource bounds."""
     types = {w.worker_type for w in cap.workers}
     if (
         cap.contract_major != MAJOR
@@ -91,4 +103,4 @@ def validate(
             or bool(worker.vram_mib) != gpu
         ):
             raise ValueError("Incompatible provider worker resources")
-    return Session(data.launch, data.instance, data.submission_token, tuple(cap.features))
+    return Session(data.launch, data.instance, data.submission_token, Grant(tuple(cap.features)))

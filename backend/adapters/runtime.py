@@ -5,22 +5,33 @@ import os
 import time
 from pathlib import Path
 
-from . import paths
+from backend.adapters import paths
 
 HERE = Path(__file__).resolve().parents[1]
-HOME = paths.runtime_root()  # v1 import compatibility
-for key in (
-    "OMP_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "NUMEXPR_NUM_THREADS",
-    "POLARS_MAX_THREADS",
-    "ARROW_NUM_THREADS",
-):
-    os.environ[key] = "1"
+
+
+def __getattr__(name: str) -> Path:
+    """Resolve the legacy HOME export only when explicitly requested."""
+    if name == "HOME":
+        return paths.runtime_root()
+    raise AttributeError(name)
+
+
+def limit_threads() -> None:
+    """Bound numerical thread pools before imports and inheritance by child workers."""
+    for key in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "POLARS_MAX_THREADS",
+        "ARROW_NUM_THREADS",
+    ):
+        os.environ[key] = "1"
 
 
 def write(name, value):
+    """Flush a replacement control file before publication, retrying brief Windows sharing errors."""
     p = paths.control(name)
     tmp = p.with_suffix("." + str(os.getpid()) + ".tmp")
     with tmp.open("w", encoding="utf8") as f:
@@ -37,6 +48,7 @@ def write(name, value):
 
 
 def read(name):
+    """Read a control snapshot, retrying transient access denial during atomic replacement."""
     path = paths.control(name)
     # Windows can briefly deny a reader while another process replaces state.
     for attempt in range(6):
@@ -49,6 +61,7 @@ def read(name):
 
 
 def job_memory_limit_bytes(settings: dict) -> int:
+    """Convert a bounded integer GiB setting to bytes, rejecting JSON booleans and fractions."""
     gib = settings.get("job_memory_limit_gib", 4)
     if type(gib) is not int or not 1 <= gib <= 1024:
         raise ValueError("job_memory_limit_gib must be a JSON integer from 1 to 1024")
@@ -56,12 +69,14 @@ def job_memory_limit_bytes(settings: dict) -> int:
 
 
 def event(name, /, **data):
+    """Append timestamped, process-local diagnostic telemetry to the runtime log."""
     record = dict(at=time.time(), pid=os.getpid(), event=name, **data)
     with paths.log(f"{os.getpid()}.jsonl").open("a", encoding="utf8") as f:
         print(json.dumps(record), file=f, flush=True)
 
 
 def connection():
+    """Open a local autocommit connection as the application role with bounded connect time."""
     import psycopg
 
     return psycopg.connect(

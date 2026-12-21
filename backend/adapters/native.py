@@ -6,10 +6,11 @@ import os
 import win32api
 import win32job
 
-from .paths import control
+from backend.adapters.paths import control
 
 
 def take_lock(name):
+    """Return an open lock handle for the caller to retain, or None on contention."""
     f = control(name + ".lock").open("a+b")
     f.seek(0)
     try:
@@ -26,6 +27,7 @@ def take_lock(name):
 
 
 def contain(limit_bytes: int) -> int:
+    """Bind this process and descendants to a kill-on-close job and verify its byte limit."""
     # Assign this backend before creating any children. No handle inheritance.
     job = win32job.CreateJobObject(None, f"Local\\PyPythia-{os.getpid()}")
     kind = win32job.JobObjectExtendedLimitInformation

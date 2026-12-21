@@ -21,6 +21,7 @@ try {
     $python = '.\.venv\Scripts\python.exe'
     & $python tools/generate.py
     & $python -m ruff check backend tests tools
+    & $python -m ruff check --select D --config 'lint.pydocstyle.convention="google"' backend tools
     & $python -m ruff format --check backend tests tools
     & $python -m mypy backend tools
     Push-Location frontend

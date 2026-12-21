@@ -6,9 +6,9 @@ import subprocess as sp
 import sys
 import time
 
-from . import paths
-from .native import take_lock
-from .runtime import HERE, event, read, write
+from backend.adapters import paths
+from backend.adapters.native import take_lock
+from backend.adapters.runtime import HERE, event, read, write
 
 ACTIVE = ("starting", "running", "recovering")
 MAX_FAILURES = 4
@@ -18,10 +18,12 @@ STALE = "Supervisor missing. Use stop to drain a remaining backend, or reset if 
 
 
 def state():
+    """Read the latest supervisor record, treating absence as a fresh installation."""
     return read("state.json") if paths.control("state.json").exists() else {"state": "new"}
 
 
 def action(launch: str):
+    """Return only operator intent addressed to this launch, ignoring stale commands."""
     if paths.control("intent.json").exists():
         intent = read("intent.json")
         if intent["launch"] == launch:
@@ -30,11 +32,13 @@ def action(launch: str):
 
 
 def record(status, launch, **extra):
+    """Publish the supervisor state and append matching lifecycle telemetry."""
     write("state.json", dict(state=status, launch=launch, supervisor=os.getpid(), **extra))
     event(status, **extra)
 
 
 def supervise(explicit, expected_launch=None):
+    """Own the supervisor lock and restart eligible failures within the launch budget."""
     lock = take_lock("supervisor")
     if not lock:
         return
@@ -85,6 +89,7 @@ def supervise(explicit, expected_launch=None):
 
 
 def watch(proc, launch, failures):
+    """Track readiness and stop deadlines, returning the child exit code and failure detail."""
     start = time.monotonic()
     ready_at = deadline = None
     timeout = False
@@ -113,6 +118,7 @@ def watch(proc, launch, failures):
 
 
 def terminate_backend(proc, launch):
+    """Stop only the owned process tree after a deadline, never trusting a persisted PID."""
     # The Popen handle belongs to this launch. A Windows venv may also have
     # launched the actual interpreter as its child. Never follow a saved PID.
     import psutil
@@ -154,6 +160,7 @@ def repair(cmd, current):
 
 
 def control(cmd):
+    """Route explicit operator intent to the live supervisor or repair an idle runtime."""
     current = state()
     status = current["state"]
     if cmd == "reset" or status in ACTIVE:
@@ -215,6 +222,10 @@ def control(cmd):
 
 
 def main():
+    """Set child thread limits and distinguish detached supervision from operator commands."""
+    from backend.adapters.runtime import limit_threads
+
+    limit_threads()
     if sys.argv[1] == "supervise":
         supervise(sys.argv[2] == "start", sys.argv[3])
     else:

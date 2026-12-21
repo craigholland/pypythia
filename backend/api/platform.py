@@ -1,56 +1,65 @@
-"""Translate authenticated platform calls into diagnostic operations."""
+"""Translate authenticated platform calls and native diagnostic outcomes to v1."""
 
 import os
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import grpc
-import psycopg
 
+if TYPE_CHECKING:
+    from backend.adapters.provider import Session
+from backend.adapters.rpc import MAJOR, authenticate, require_metadata
+from backend.domain.diagnostic import Diagnostic, Grant
+from backend.domain.errors import CommitUncertain, Draining, StorageFailure, UpgradeRequired
+from backend.research_engine.engine import Engine
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
 
-from ..adapters import ledger
-from ..adapters.provider import Session
-from ..adapters.rpc import MAJOR, authenticate, require_metadata
-from ..domain.diagnostic import Diagnostic
-from ..research_engine.engine import Draining, Engine
-
 
 class Platform(api.PlatformServicer):
+    """Serve client operations for one authenticated backend launch."""
+
     def __init__(self, engine: Engine):
+        """Bind the shared application service without starting executors."""
         self.engine = engine
 
     def health(self):
-        pids, issues = self.engine.pool.inventory()
-        ready = ledger.ready()
-        features = self.engine.provider.features
+        """Combine native status with this process's launch and contract metadata."""
+        state = self.engine.status()
+        current = state.capacity
         return pb.Health(
             launch=os.environ["PYPYTHIA_LAUNCH"],
             contract_major=MAJOR,
             backend_pid=os.getpid(),
             supervisor_pid=int(os.environ["PYPYTHIA_SUPERVISOR"]),
-            cpu_pids=pids.get("cpu", []),
-            gpu_pid=pids["gpu"][0] if pids.get("gpu") else 0,
-            gpu_enabled="gpu" in pids,
+            cpu_pids=current.cpu_pids,
+            gpu_pid=current.gpu_pid,
+            gpu_enabled=current.gpu_enabled,
             worker_recovery=[
                 pb.WorkerRecovery(
-                    worker_type=kind, reason=reason, retry_after_seconds=seconds, available=active
+                    worker_type=item.kind,
+                    reason=item.reason,
+                    retry_after_seconds=item.seconds,
+                    available=item.available,
                 )
-                for kind, reason, seconds, active in issues
+                for item in current.recovery
             ],
-            gpu_configured="gpu" in self.engine.pool.commands,
-            provider_enabled=self.engine.enabled,
-            provider_ready=bool(features),
-            provider_status=self.engine.provider.reason,
-            features=["diagnostic", *features],
-            dataset=self.engine.dataset,
-            database_ready=ready,
+            gpu_configured=current.gpu_configured,
+            provider_enabled=current.provider_enabled,
+            provider_ready=bool(current.features),
+            provider_status=current.provider_status,
+            features=["diagnostic", *current.features],
+            dataset=state.dataset,
+            database_ready=state.database_ready,
         )
 
     def GetHealth(self, request, context):
+        """Return the launch clients must bind to subsequent calls."""
         authenticate(context)
         return self.health()
 
     def check_launch(self, context):
+        """Deny stale or ambiguous launch headers even with a valid client credential."""
         authenticate(context)
         require_metadata(
             context,
@@ -61,6 +70,7 @@ class Platform(api.PlatformServicer):
         )
 
     def SetGpu(self, request, context):
+        """Apply authenticated GPU intent and return refreshed health."""
         self.check_launch(context)
         try:
             self.engine.set_gpu(request.enabled)
@@ -71,19 +81,29 @@ class Platform(api.PlatformServicer):
         return self.health()
 
     def SubmitDiagnostic(self, request, context):
+        """Submit or replay the client's immutable named request."""
         self.check_launch(context)
         task = Diagnostic(request.submission_id, request.dataset, request.executor)
-        return submit(self.engine, task, context)
+        return _respond(self.engine, task, context)
+
+    def GetReceipt(self, request, context):
+        """Read an existing client receipt only. Report NOT_FOUND without submitting."""
+        self.check_launch(context)
+        task = Diagnostic(request.submission_id, request.dataset, request.executor)
+        return _respond(self.engine, task, context, read_only=True)
 
 
 class Gateway(api.ProviderGatewayServicer):
     """Only the negotiated provider may call this service."""
 
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, active: Callable[[], Session | None]):
+        """Obtain current credentials per call so replacements revoke prior authority."""
         self.engine = engine
+        self.active = active
 
     def SubmitDiagnostic(self, request, context):
-        session = self.engine.provider.active
+        """Authenticate the instance and pass only its grant and opaque inputs inward."""
+        session = self.active()
         if session is None:
             return context.abort(grpc.StatusCode.UNAUTHENTICATED, "No active provider")
         require_metadata(
@@ -101,25 +121,44 @@ class Gateway(api.ProviderGatewayServicer):
         task = Diagnostic(
             request.submission_id, request.dataset, request.worker_type, request.input_ref
         )
-        return submit(self.engine, task, context, session)
+        return _respond(self.engine, task, context, session.grant)
 
 
-def submit(engine: Engine, task: Diagnostic, context, session: Session | None = None):
+def _respond(
+    engine: Engine, task: Diagnostic, context, grant: Grant | None = None, *, read_only=False
+):
+    """Translate application failures without revealing credentials or driver diagnostics."""
     try:
-        rows, checksum, pid = engine.submit(task, session, time_left=context.time_remaining)
+        if read_only:
+            result = engine.receipt(task)
+        else:
+            result = engine.submit(task, grant, time_left=context.time_remaining)
     except TimeoutError:
-        context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "Retry the saved request.")
+        return context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "Retry the saved request.")
     except ValueError as exc:
-        context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        return context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
     except PermissionError as exc:
-        context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
-    except RuntimeError as exc:
-        context.abort(grpc.StatusCode.UNAVAILABLE, str(exc))
-    except psycopg.errors.UndefinedColumn:
-        context.abort(
+        return context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
+    except UpgradeRequired:
+        return context.abort(
             grpc.StatusCode.FAILED_PRECONDITION,
             "Stop the backend and run backend.database upgrade.",
         )
-    except psycopg.Error:
-        context.abort(grpc.StatusCode.UNAVAILABLE, "Database unavailable. Retry with the same ID.")
-    return pb.Receipt(submission_id=task.key, row_count=rows, checksum=checksum, worker_pid=pid)
+    except CommitUncertain:
+        return context.abort(
+            grpc.StatusCode.UNAVAILABLE, "Commit uncertain. Retry the saved request."
+        )
+    except StorageFailure:
+        return context.abort(
+            grpc.StatusCode.UNAVAILABLE, "Database unavailable. Retry with the same ID."
+        )
+    except RuntimeError as exc:
+        return context.abort(grpc.StatusCode.UNAVAILABLE, str(exc))
+    if result is None:
+        return context.abort(grpc.StatusCode.NOT_FOUND, "No committed receipt for this request.")
+    return pb.Receipt(
+        submission_id=task.key,
+        row_count=result.rows,
+        checksum=result.checksum,
+        worker_pid=result.pid,
+    )

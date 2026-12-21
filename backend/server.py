@@ -4,15 +4,19 @@ import os
 import sys
 import traceback
 
-from .adapters.native import contain, take_lock
-from .adapters.paths import Storage
-from .adapters.runtime import job_memory_limit_bytes, read, write
-from .api.host import run
-from .market_data import fixture
-from .research_engine.engine import Engine
+from backend.adapters import ledger
+from backend.adapters.native import contain, take_lock
+from backend.adapters.paths import Storage
+from backend.adapters.runtime import job_memory_limit_bytes, limit_threads, read, write
+from backend.api.host import run
+from backend.market_data import fixture
+from backend.research_engine.engine import Engine
+from backend.workers.host import Host
 
 
 def main():
+    """Validate launch ownership, apply resource limits and compose one serving host."""
+    limit_threads()
     lock = take_lock("backend")
     if not lock:
         raise ValueError("Another backend holds the runtime lock")
@@ -32,13 +36,11 @@ def main():
     storage = Storage.configured(settings)
     version = read("active.json")["version"]
     dataset = fixture.resolve(storage.datasets, version)
-    engine = Engine(
-        version, dataset, flag == "true", settings.get("worker_commands"), applied // 2**20
-    )
+    host = Host(version, dataset, flag == "true", settings.get("worker_commands"), applied // 2**20)
     try:
-        run(engine, settings)
+        run(Engine(version, ledger, host), host, settings)
     finally:
-        engine.close()
+        host.close()
 
 
 if __name__ == "__main__":

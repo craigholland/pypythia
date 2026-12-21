@@ -9,22 +9,20 @@ from pathlib import Path
 
 import pywintypes
 
+from backend.adapters.runtime import event
+from backend.domain.errors import Unavailable
+from backend.workers.launch import Child
+from backend.workers.protocol import MAJOR, receive, send
 from pythia_api.v1 import worker_pb2 as pb
-
-from ..adapters.runtime import event
-from .launch import Child
-from .protocol import MAJOR, receive, send
 
 HEARTBEAT = 3.0
 DIAGNOSTIC = 10.0
 FAILURES = (OSError, RuntimeError, pywintypes.error)
 
 
-class Unavailable(RuntimeError):
-    """This pipe could not be reserved. No command was sent."""
-
-
 class Worker:
+    """Serialize exchanges on one contained child. Retire the pipe after any ambiguous reply."""
+
     def __init__(
         self,
         kind: str,
@@ -34,6 +32,7 @@ class Worker:
         *,
         cancel: threading.Event | None = None,
     ):
+        """Launch the configured worker and require a matching identity and capabilities before use."""
         self.kind = kind
         self.version = version
         self.instance = secrets.token_hex(16)
@@ -66,6 +65,7 @@ class Worker:
             ) from exc
 
     def _transfer(self, command: pb.Command | None):
+        """Send at most one command and read one frame, including follow-up heartbeats."""
         proc = self.child.proc
         assert proc.stdin and proc.stdout
         if command is not None:
@@ -79,6 +79,7 @@ class Worker:
         timeout: float,
         cancel: threading.Event | None = None,
     ):
+        """Bind replies to this process and exchange under heartbeat and absolute deadlines."""
         command.identity.CopyFrom(
             pb.Identity(
                 major=MAJOR,
@@ -117,9 +118,11 @@ class Worker:
 
     @property
     def available(self):
+        """Report a momentary opportunity to reserve the pipe, without claiming it."""
         return not self.closing and not self.retiring and not self.owner.locked()
 
     def check(self, key: str, input_ref: bytes = b""):
+        """Reserve without waiting and return rows, sum and PID. Never resend after a pipe failure."""
         if not self.owner.acquire(blocking=False):
             raise Unavailable("Worker busy")
         try:
@@ -145,6 +148,17 @@ class Worker:
             self.owner.release()
 
     def healthy(self) -> bool:
+        """Probe an idle child when due. A busy exchange enforces its own deadlines."""
+        # A process observation sends no frame. Reserving the pipe during poll()
+        # would reject a concurrent assignment even with a fresh, idle worker.
+        if self.owner.locked():
+            return True
+        if not self.retiring and time.monotonic() < self.next_ping:
+            try:
+                if self.child.proc.poll() is None:
+                    return True
+            except FAILURES:
+                pass  # Confirm a suspected loss under exclusive ownership.
         if not self.owner.acquire(blocking=False):
             return True  # An assignment has its own heartbeat and hard deadline.
         try:
@@ -161,6 +175,7 @@ class Worker:
             self.owner.release()
 
     def _dispose(self):
+        """Terminate the contained subtree and release pipe resources."""
         self.retiring = True
         self.child.terminate()
         self.io.shutdown(cancel_futures=True)
