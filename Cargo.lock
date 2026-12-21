@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "pythia"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pythia-client",
  "tokio",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "pythia-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -2519,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "pythia-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pythia-client",
  "serde_json",
