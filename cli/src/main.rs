@@ -4,7 +4,13 @@ async fn main() {
     let action = args.first().map(String::as_str).unwrap_or("status");
     let label = args.get(1).map(String::as_str).unwrap_or("");
     let executor = args.get(2).map(String::as_str).unwrap_or("cpu");
-    if (action != "diagnose" && args.len() > 1) || args.len() > 3 || action == "open" {
+    let valid = match action {
+        "open" => false,
+        "receipt" => args.len() == 2,
+        "diagnose" => args.len() <= 3,
+        _ => args.len() <= 1,
+    };
+    if !valid {
         eprintln!("Unexpected arguments");
         std::process::exit(2);
     }

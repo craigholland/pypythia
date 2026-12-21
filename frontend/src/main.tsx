@@ -2,15 +2,34 @@ import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { GrafloriaFlow } from "@grafloria/react";
-import { executors, type Snapshot } from "./health";
+import {
+  executors,
+  parseReceipt,
+  parseSnapshot,
+  type Receipt,
+  type Snapshot,
+} from "./health";
 import "./style.css";
 
-type Receipt = {
-  submission_id: string;
-  row_count: number;
-  checksum: number;
-  worker_pid: number;
-};
+type StatusAction =
+  | "open"
+  | "status"
+  | "start"
+  | "restart"
+  | "stop"
+  | "reset"
+  | "gpu-on"
+  | "gpu-off";
+
+async function status(action: StatusAction) {
+  const value = await invoke<unknown>("operate", {
+    action,
+    label: "",
+    executor: "",
+  });
+  return parseSnapshot(value);
+}
+
 const shortName = () => crypto.randomUUID().slice(0, 8);
 const names: Record<string, string> = {
   cpu: "CPU",
@@ -44,7 +63,10 @@ function Diagram({ executor }: { executor: string }) {
 }
 
 export function App() {
-  const [s, set] = useState<Snapshot>({ state: "connecting" });
+  const [s, set] = useState<Snapshot | { state: "connecting"; reason: null }>({
+    state: "connecting",
+    reason: null,
+  });
   const [error, showError] = useState("");
   const [busy, working] = useState(false);
   const [selection, choose] = useState(
@@ -56,83 +78,99 @@ export function App() {
   const [receipt, report] = useState<Receipt>();
   const locked = useRef(false);
   const generation = useRef(0);
-  const available = executors(s);
+  const polling = useRef(false);
   const online = s.state === "running";
-  const gpuEnabled = s.gpu_enabled || !!s.gpu_pid;
-  const submitReady =
-    available.includes(selection) && /^[a-zA-Z0-9_-]{1,60}$/.test(label);
-  async function act(action: string) {
-    if (locked.current || (action === "diagnose" && !submitReady)) return;
-    generation.current++;
+  const reason = online ? null : s.reason;
+  const available = online ? executors(s) : [];
+  const gpuEnabled = online && s.gpu_enabled;
+  const lookupReady =
+    online && s.database_ready && /^[a-zA-Z0-9_-]{1,60}$/.test(label);
+  const submitReady = lookupReady && available.includes(selection);
+
+  async function act(action: StatusAction | "diagnose" | "receipt") {
+    if (
+      locked.current ||
+      (action === "diagnose" && !submitReady) ||
+      (action === "receipt" && !lookupReady)
+    )
+      return;
+    const current = ++generation.current;
     locked.current = true;
     working(true);
     showError("");
     try {
-      if (action === "diagnose") {
+      if (action === "diagnose" || action === "receipt") {
         report(undefined);
-        localStorage.setItem("request", label);
-        localStorage.setItem("executor", selection);
-        report(
-          await invoke<Receipt>("operate", {
-            action,
-            label,
-            executor: selection,
-          }),
-        );
-      } else {
-        const snapshot = await invoke<Snapshot>("operate", {
+        if (action === "diagnose") {
+          localStorage.setItem("request", label);
+          localStorage.setItem("executor", selection);
+        }
+        const value = await invoke<unknown>("operate", {
           action,
-          label: "",
-          executor: "",
+          label,
+          executor: action === "diagnose" ? selection : "",
         });
-        set(snapshot);
+        if (current === generation.current) report(parseReceipt(value));
+      } else {
+        const snapshot = await status(action);
+        if (current === generation.current) set(snapshot);
       }
     } catch (e) {
-      showError(String(e));
+      if (current !== generation.current) return;
+      if (action === "diagnose" || action === "receipt") showError(String(e));
+      else set({ state: "unavailable", reason: String(e) });
     } finally {
-      locked.current = false;
-      working(false);
+      if (current === generation.current) {
+        locked.current = false;
+        working(false);
+      }
     }
   }
+
   useEffect(() => {
-    let active = true;
-    invoke<Snapshot>("operate", { action: "open", label: "", executor: "" })
-      .then(async (snapshot) => {
-        if (active) set(snapshot);
-        await invoke("mounted", { snapshot });
-      })
-      .catch(async (e) => {
-        if (active) {
-          set({ state: "unavailable" });
-          showError(String(e));
-        }
-        await invoke("mounted", { snapshot: { error: String(e) } });
+    const opening = generation.current;
+    void status("open")
+      .then(
+        (snapshot) => {
+          if (opening !== generation.current) return;
+          set(snapshot);
+          return invoke("mounted", { snapshot });
+        },
+        (e) => {
+          if (opening !== generation.current) return;
+          set({ state: "unavailable", reason: String(e) });
+          return invoke("mounted", { snapshot: { error: String(e) } });
+        },
+      )
+      .catch((e) => {
+        if (opening === generation.current) showError(String(e));
       });
     return () => {
-      active = false;
+      generation.current++;
     };
   }, []);
+
   useEffect(() => {
-    const timer = setInterval(() => {
-      if (locked.current || s.state === "connecting") return;
-      const poll = ++generation.current;
-      invoke<Snapshot>("operate", { action: "status", label: "", executor: "" })
-        .then((snapshot) => {
-          if (poll === generation.current) set(snapshot);
-        })
-        .catch(() => {
-          if (poll === generation.current)
-            set({
-              state: "unavailable",
-              reason:
-                "Cannot reach backend. Refresh status or stop the backend.",
-            });
-        });
+    if (s.state === "connecting") return;
+    const timer = setInterval(async () => {
+      if (locked.current || polling.current) return;
+      // Skipped ticks do not supersede a slow poll. A user action or unmount does.
+      const poll = generation.current;
+      polling.current = true;
+      try {
+        const snapshot = await status("status");
+        if (poll === generation.current) set(snapshot);
+      } catch (e) {
+        if (poll === generation.current)
+          set({ state: "unavailable", reason: String(e) });
+      } finally {
+        polling.current = false;
+      }
     }, 4000);
     return () => clearInterval(timer);
   }, [s.state]);
   const metrics = [
-    ["CPU workers", online ? s.cpu_pids?.length : "—"],
+    ["CPU workers", online ? s.cpu_pids.length : "—"],
     [
       "GPU",
       !online
@@ -218,13 +256,13 @@ export function App() {
             )}
           </div>
         </div>
-        {(error || s.reason) && (
+        {(error || reason) && (
           <div role="alert" className="mt-4 rounded-md bg-amber-100 p-3">
-            {s.reason} {error}
+            {reason} {error}
           </div>
         )}
         {online &&
-          s.worker_recovery?.map((worker) => (
+          s.worker_recovery.map((worker) => (
             <div
               key={worker.worker_type}
               role="status"
@@ -259,18 +297,18 @@ export function App() {
             )}
           </div>
           <p>
-            Read the synthetic dataset and record its checksum. Reuse a request
-            name to retrieve the same result.
+            Run check uses the selected worker. Get receipt reads the saved
+            result by request name.
           </p>
           <Diagram executor={selection} />
           <form
-            className="flex items-end gap-3"
+            className="flex flex-wrap items-end gap-3"
             onSubmit={(e) => {
               e.preventDefault();
               void act("diagnose");
             }}
           >
-            <label className="grow">
+            <label className="grow basis-32">
               Request name
               <input
                 disabled={busy}
@@ -309,6 +347,13 @@ export function App() {
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              disabled={busy || !lookupReady}
+              onClick={() => act("receipt")}
+            >
+              Get receipt
+            </button>
             <button disabled={busy || !submitReady} className="primary">
               Run check
             </button>
@@ -316,11 +361,11 @@ export function App() {
           <div role="status" className="mt-4 text-sm">
             {receipt ? (
               <span>
-                Recorded {receipt.row_count.toLocaleString()} rows · Checksum{" "}
-                {receipt.checksum} · Worker {receipt.worker_pid}
+                Recorded {BigInt(receipt.row_count).toLocaleString()} rows ·
+                Checksum {receipt.checksum} · Worker {receipt.worker_pid}
               </span>
             ) : online ? (
-              "Dataset " + s.dataset?.slice(0, 16)
+              "Dataset " + s.dataset.slice(0, 16)
             ) : (
               "Connect to the backend to run a check."
             )}

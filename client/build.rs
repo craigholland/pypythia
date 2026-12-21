@@ -5,6 +5,7 @@ fn main() {
     tonic_prost_build::configure()
         .build_server(false)
         .type_attribute(".", "#[derive(serde::Serialize,serde::Deserialize)]")
+        .message_attribute(".pythia.v1.Submission", "#[serde(deny_unknown_fields)]")
         .compile_protos(&[spec], &["../contracts/proto"])
         .expect("generate v1 client");
 }

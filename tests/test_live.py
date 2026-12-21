@@ -199,7 +199,9 @@ def test_lost_reply(live):
     label, saved, worker_pid = lose_reply(live)
     with connection() as db:
         key = saved["submission_id"]
+        recovered = cli("receipt", label)
         result = cli("diagnose", label)
+        assert recovered == result
         assert result == dict(
             submission_id=key, worker_pid=worker_pid, row_count=65536, checksum=2147450880
         )
@@ -304,9 +306,13 @@ def test_gpu(live):
     finally:
         after = cli("gpu-off")
     assert after["cpu_pids"] == cpu["cpu_pids"] and not psutil.pid_exists(enabled["gpu_pid"])
+    assert cli("receipt", "accelerator") == gpu
+    assert not cli("status")["gpu_enabled"]
 
 
 def test_database_loss_and_retry(live):
+    from backend.runtime import connection
+
     running = cli("start")
     db = [sys.executable, "-m", "backend.database"]
     sp.run([*db, "stop"], check=True, timeout=30)
@@ -318,6 +324,19 @@ def test_database_loss_and_retry(live):
     finally:
         sp.run([*db, "start"], check=True, timeout=30)
     assert cli("status")["backend_pid"] == running["backend_pid"]
+    missing = sp.run([BIN, "receipt", "unknown"], capture_output=True, timeout=10)
+    assert missing.returncode and b"No saved request" in missing.stderr
+    assert not (live / "Requests/request-unknown.json").exists()
+    for args in [("receipt",), ("receipt", "outage", "cpu")]:
+        invalid = sp.run([BIN, *args], capture_output=True, timeout=10)
+        assert invalid.returncode == 2 and b"Unexpected arguments" in invalid.stderr
+    uncommitted = sp.run([BIN, "receipt", "outage"], capture_output=True, timeout=10)
+    assert uncommitted.returncode and b"No committed receipt" in uncommitted.stderr
+    assert json.loads((live / "Requests/request-outage.json").read_text()) == request
+    with connection() as db:
+        assert not db.execute(
+            "SELECT 1 FROM diagnostics WHERE submission_id=%s", (request["submission_id"],)
+        ).fetchone()
     assert cli("diagnose", "outage")["submission_id"] == request["submission_id"]
 
 
@@ -388,7 +407,12 @@ def test_deployment_conflict(live, monkeypatch):
         env.setenv("ENABLE_PYTHIA_CORE", "true")
         for status in (cli("status"), webview(), cli("status")):
             assert status["state"] == "conflict" and "Configuration conflict" in status["reason"]
-        for args in [("diagnose", "wrong-mode"), ("gpu-on",), ("gpu-off",)]:
+        for args in [
+            ("diagnose", "wrong-mode"),
+            ("receipt", "wrong-mode"),
+            ("gpu-on",),
+            ("gpu-off",),
+        ]:
             p = sp.run([BIN, *args], capture_output=True, timeout=10)
             assert p.returncode and b"Configuration conflict" in p.stderr
         assert not (live / "Requests/request-wrong-mode.json").exists()
@@ -398,18 +422,31 @@ def test_deployment_conflict(live, monkeypatch):
 
 def test_incompatible_server_gets_no_mutations(live):
     from backend.adapters.native import take_lock
+    from backend.adapters.rpc import authenticate, require_metadata
     from backend.rpc import serve
     from backend.runtime import read, write
     from pythia_api.v1 import platform_pb2 as pb
     from pythia_api.v1 import platform_pb2_grpc as api
 
-    cli("start")
+    original = cli("start")
+    saved = cli("diagnose", "present")
     cli("stop")
     calls = []
+    health = pb.Health(contract_major=2, launch="test", dataset=original["dataset"])
 
     class Incompatible(api.PlatformServicer):
         def GetHealth(self, request, context):
-            return pb.Health(contract_major=2, launch="test")
+            return health
+
+        def GetReceipt(self, request, context):
+            authenticate(context)
+            require_metadata(
+                context, "x-pythia-launch", b"test", grpc.StatusCode.FAILED_PRECONDITION
+            )
+            calls.append("receipt")
+            if calls.count("receipt") == 1:
+                context.abort(grpc.StatusCode.UNIMPLEMENTED, "Older backend")
+            return pb.Receipt(submission_id=str(uuid.uuid4()), row_count=1, worker_pid=1)
 
         def SetGpu(self, request, context):
             calls.append("gpu")
@@ -426,11 +463,22 @@ def test_incompatible_server_gets_no_mutations(live):
         try:
             write("state.json", dict(state="running", launch="test"))
             assert cli("status")["state"] == webview()["state"] == "conflict"
-            for args in [("diagnose", "future"), ("gpu-on",), ("gpu-off",)]:
+            for args in [("diagnose", "future"), ("receipt", "present"), ("gpu-on",), ("gpu-off",)]:
                 p = sp.run([BIN, *args], capture_output=True, timeout=10)
                 assert p.returncode and b"Incompatible API" in p.stderr
             assert not calls
             assert not (live / "Requests/request-future.json").exists()
+            health.contract_major = 1
+            health.launch = "other"
+            stale = sp.run([BIN, "receipt", "present"], capture_output=True, timeout=10)
+            assert stale.returncode and b"launch changed" in stale.stderr and not calls
+            health.launch = "test"
+            for message in [b"does not support receipt lookup", b"Invalid receipt"]:
+                result = sp.run([BIN, "receipt", "present"], capture_output=True, timeout=10)
+                assert result.returncode and message in result.stderr
+            assert calls == ["receipt", "receipt"]
+            path = live / "Requests/request-present.json"
+            assert json.loads(path.read_text())["submission_id"] == saved["submission_id"]
         finally:
             server.stop(0).wait()
             write("state.json", dict(state="stopped", launch="test"))

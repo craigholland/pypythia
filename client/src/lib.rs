@@ -95,9 +95,7 @@ fn control(action: &str) -> Result<()> {
     Ok(())
 }
 
-// A named request is immutable. Publish a fully synced file without clobbering a
-// concurrent writer. All contenders then use the winner's original UUID.
-fn prepare(dir: &Path, label: &str, executor: &str, active: &str) -> Result<Submission> {
+fn request_path(dir: &Path, label: &str) -> Result<PathBuf> {
     if label.is_empty()
         || label.len() > 60
         || !label
@@ -106,13 +104,46 @@ fn prepare(dir: &Path, label: &str, executor: &str, active: &str) -> Result<Subm
     {
         return Err("Use 1–60 letters, digits, hyphens or underscores for the request name".into());
     }
+    Ok(dir.join("Requests").join(format!("request-{label}.json")))
+}
+
+fn validate_inputs(executor: &str, dataset: &str) -> Result<()> {
     if !matches!(executor, "cpu" | "gpu" | "extension" | "extension-gpu") {
         return Err("Unknown executor".into());
     }
-    let queue = dir.join("Requests");
-    fs::create_dir_all(&queue)?;
-    let path = queue.join(format!("request-{label}.json"));
+    if dataset.len() != 64
+        || !dataset
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("Invalid dataset version".into());
+    }
+    Ok(())
+}
+
+fn read_saved(path: &Path) -> Result<Submission> {
+    let bytes = match fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("No saved request with this name".into());
+        }
+        other => other?,
+    };
+    let saved: Submission = serde_json::from_slice(&bytes)?;
+    validate_inputs(&saved.executor, &saved.dataset)?;
+    if Uuid::parse_str(&saved.submission_id)?.to_string() != saved.submission_id {
+        return Err("Invalid saved submission ID".into());
+    }
+    Ok(saved)
+}
+
+// A named request is immutable. Publish a fully synced file without clobbering a
+// concurrent writer. All contenders then use the winner's original UUID.
+fn prepare(dir: &Path, label: &str, executor: &str, active: &str) -> Result<Submission> {
+    let path = request_path(dir, label)?;
+    validate_inputs(executor, active)?;
     if !path.exists() {
+        let queue = dir.join("Requests");
+        fs::create_dir_all(&queue)?;
         let id = Uuid::new_v4().to_string();
         let temp = queue.join(format!("{id}.tmp"));
         let data = Submission {
@@ -132,11 +163,18 @@ fn prepare(dir: &Path, label: &str, executor: &str, active: &str) -> Result<Subm
             }
         }
     }
-    let saved: Submission = serde_json::from_slice(&fs::read(path)?)?;
+    let saved = read_saved(&path)?;
     if saved.executor != executor {
         return Err("Request name already bound to different inputs".into());
     }
     Ok(saved)
+}
+
+fn checked_receipt(id: &str, reply: wire::Receipt) -> Result<Value> {
+    if reply.submission_id != id || reply.worker_pid == 0 || reply.row_count == 0 {
+        return Err("Invalid receipt for this submission".into());
+    }
+    Ok(serde_json::to_value(reply)?)
 }
 
 fn authenticated<T>(dir: &Path, message: T) -> Result<tonic::Request<T>> {
@@ -204,11 +242,11 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
             control(action)?;
             info = state(&dir)?;
         }
-        "status" | "diagnose" | "gpu-on" | "gpu-off" => {}
-        _ => return Err("Expected start, status, diagnose NAME [cpu|gpu|extension|extension-gpu], gpu-on, gpu-off, stop, restart or reset".into()),
+        "status" | "diagnose" | "receipt" | "gpu-on" | "gpu-off" => {}
+        _ => return Err("Expected start, status, diagnose NAME [cpu|gpu|extension|extension-gpu], receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
     }
     if info["state"] != "running" {
-        if matches!(action, "diagnose" | "gpu-on" | "gpu-off") {
+        if matches!(action, "diagnose" | "receipt" | "gpu-on" | "gpu-off") {
             return Err(info["reason"]
                 .as_str()
                 .unwrap_or("Start the backend first")
@@ -234,13 +272,29 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
         }
         return Err(reason.into());
     }
-    if action == "diagnose" {
-        let saved = prepare(&dir, label, executor, &health.dataset)?;
-        let reply = client
-            .submit_diagnostic(for_launch(&dir, saved, launch)?)
-            .await?
-            .into_inner();
-        return Ok(serde_json::to_value(reply)?);
+    if matches!(action, "diagnose" | "receipt") {
+        let lookup = action == "receipt";
+        let saved = if lookup {
+            read_saved(&request_path(&dir, label)?)?
+        } else {
+            prepare(&dir, label, executor, &health.dataset)?
+        };
+        let id = saved.submission_id.clone();
+        let request = for_launch(&dir, saved, launch)?;
+        let reply = if lookup {
+            match client.get_receipt(request).await {
+                Err(e) if e.code() == tonic::Code::Unimplemented => {
+                    return Err("This backend does not support receipt lookup".into());
+                }
+                Err(e) if e.code() == tonic::Code::NotFound => {
+                    return Err("No committed receipt for this request".into());
+                }
+                other => other?,
+            }
+        } else {
+            client.submit_diagnostic(request).await?
+        };
+        return checked_receipt(&id, reply.into_inner());
     }
     if matches!(action, "gpu-on" | "gpu-off") {
         let message = GpuRequest {
@@ -282,19 +336,59 @@ mod tests {
     fn saves_before_network_and_refuses_rebinding() -> Result<()> {
         let dir = env::temp_dir().join(Uuid::new_v4().to_string());
         fs::create_dir(&dir)?;
-        let first = prepare(&dir, "sample", "cpu", "fixture-1")?;
-        assert_eq!(first.dataset, "fixture-1");
-        assert_eq!(first, prepare(&dir, "sample", "cpu", "fixture-2")?);
-        assert!(prepare(&dir, "sample", "gpu", "fixture-2").is_err());
-        assert!(prepare(&dir, "../escape", "cpu", "fixture-1").is_err());
-        assert_eq!(
-            prepare(&dir, "next", "cpu", "fixture-2")?.dataset,
-            "fixture-2"
-        );
-        fs::remove_file(dir.join("Requests/request-sample.json"))?;
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let path = request_path(&dir, "sample")?;
+        assert!(read_saved(&path).is_err());
+        assert!(!dir.join("Requests").exists());
+        for invalid in ["", "../escape", "name.json", &"a".repeat(61)] {
+            assert!(request_path(&dir, invalid).is_err());
+        }
+        let first = prepare(&dir, "sample", "extension-gpu", &a)?;
+        assert_eq!(first.dataset, a);
+        assert_eq!(first, prepare(&dir, "sample", "extension-gpu", &b)?);
+        assert!(prepare(&dir, "sample", "cpu", &b).is_err());
+        assert_eq!(first, read_saved(&path)?);
+        assert_eq!(prepare(&dir, "next", "cpu", &b)?.dataset, b);
+        for (field, invalid) in [
+            ("dataset", "x".repeat(64)),
+            ("dataset", "a".repeat(63)),
+            ("executor", "bad".to_owned()),
+            ("input_ref", "unexpected".to_owned()),
+            ("submission_id", first.submission_id.replace('-', "")),
+            ("submission_id", "bad".to_owned()),
+        ] {
+            let mut data = serde_json::to_value(&first)?;
+            data[field] = json!(invalid);
+            fs::write(&path, data.to_string())?;
+            assert!(read_saved(&path).is_err());
+            assert_eq!(load(&path)?, data);
+        }
+        fs::remove_file(path)?;
         fs::remove_file(dir.join("Requests/request-next.json"))?;
         fs::remove_dir(dir.join("Requests"))?;
         fs::remove_dir(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn checks_receipt_identity_and_keeps_cli_numbers() -> Result<()> {
+        let id = Uuid::new_v4().to_string();
+        let mut receipt = wire::Receipt {
+            submission_id: id.clone(),
+            worker_pid: 17,
+            row_count: 9_007_199_254_740_993,
+            checksum: u64::MAX,
+        };
+        let value = checked_receipt(&id, receipt.clone())?;
+        assert_eq!(value["row_count"].as_u64(), Some(receipt.row_count));
+        assert_eq!(value["checksum"].as_u64(), Some(u64::MAX));
+        assert!(checked_receipt("different", receipt.clone()).is_err());
+        receipt.worker_pid = 0;
+        assert!(checked_receipt(&id, receipt.clone()).is_err());
+        receipt.worker_pid = 17;
+        receipt.row_count = 0;
+        assert!(checked_receipt(&id, receipt).is_err());
         Ok(())
     }
 }
