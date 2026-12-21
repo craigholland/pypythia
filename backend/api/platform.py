@@ -1,7 +1,6 @@
 """Translate authenticated platform calls into diagnostic operations."""
 
 import os
-from pathlib import Path
 
 import grpc
 import psycopg
@@ -29,7 +28,7 @@ class Platform(api.PlatformServicer):
             supervisor_pid=int(os.environ["PYPYTHIA_SUPERVISOR"]),
             cpu_pids=cpu,
             gpu_pid=gpu[0] if gpu else 0,
-            gpu_configured=Path(os.getenv("PYPYTHIA_GPU_PYTHON", "")).is_file(),
+            gpu_configured="gpu" in self.engine.pool.commands,
             provider_enabled=self.engine.enabled,
             provider_ready=bool(self.engine.provider.features),
             provider_status=self.engine.provider.reason,

@@ -15,6 +15,7 @@ subprocess.run(
         "--pyi_out=.",
         "--grpc_python_out=.",
         "contracts/proto/pythia_api/v1/platform.proto",
+        "contracts/proto/pythia_api/v1/worker.proto",
     ],
     cwd=root,
     check=True,

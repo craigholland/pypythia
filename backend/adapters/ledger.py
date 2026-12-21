@@ -25,7 +25,7 @@ def submit(request: Diagnostic, active: str, compute):
         if saved is not None:
             return request.retry(saved)
         request.require_active(active)
-        result = compute(request.executor)
+        result = compute(request.executor, request.key)
         db.execute(
             "INSERT INTO diagnostics(submission_id,dataset,executor,row_count,checksum,worker_pid) VALUES(%s,%s,%s,%s,%s,%s)",
             (request.key, request.dataset, request.executor, *result),
