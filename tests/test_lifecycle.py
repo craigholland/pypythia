@@ -9,8 +9,8 @@ import pytest
 @pytest.fixture
 def supervisor(monkeypatch, tmp_path):
     monkeypatch.setenv("PYPYTHIA_HOME", str(tmp_path))
-    from backend import lifecycle as lc
-    from backend import native, runtime
+    from backend.adapters import lifecycle as lc
+    from backend.adapters import native, runtime
 
     for module in (lc, native, runtime):
         monkeypatch.setattr(module, "HOME", tmp_path)

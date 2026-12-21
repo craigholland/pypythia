@@ -95,7 +95,7 @@ def live(tmp_path_factory):
         env.setenv("CUPY_CACHE_DIR", str(base / "cupy"))
         env.setenv("WEBVIEW2_USER_DATA_FOLDER", str(base / "webview"))
         # The clock-controlled tests may already have imported these modules.
-        from backend import native, rpc, runtime
+        from backend.adapters import native, rpc, runtime
 
         for module in (native, rpc, runtime):
             env.setattr(module, "HOME", base)
@@ -348,7 +348,7 @@ def test_deployment_conflict(live, monkeypatch):
 
 
 def test_incompatible_server_gets_no_mutations(live):
-    from backend.native import take_lock
+    from backend.adapters.native import take_lock
     from backend.rpc import serve
     from backend.runtime import read, write
     from pythia_api.v1 import platform_pb2 as pb

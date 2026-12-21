@@ -3,8 +3,8 @@ import uuid
 
 import pytest
 
-from backend import market
-from backend.research import Diagnostic
+from backend.domain.diagnostic import Diagnostic
+from backend.market_data import fixture as market
 
 
 def test_idempotency():
