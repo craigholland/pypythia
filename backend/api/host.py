@@ -9,12 +9,17 @@ from ..adapters.paths import control
 from ..adapters.rpc import serve
 from ..adapters.runtime import event, read, write
 from ..research_engine.engine import Engine
-from .platform import Platform
+from .platform import Gateway, Platform
 
 
 def run(engine: Engine, cfg: dict):
     engine.start(cfg["workers"])
-    server = serve(Platform(engine), api.add_PlatformServicer_to_server, cfg["port"])
+
+    def register(platform, server):
+        api.add_PlatformServicer_to_server(platform, server)
+        api.add_ProviderGatewayServicer_to_server(Gateway(engine), server)
+
+    server = serve(Platform(engine), register, cfg["port"])
     launch = os.environ["PYPYTHIA_LAUNCH"]
     event("ready")
     write("ready.json", {"launch": launch})

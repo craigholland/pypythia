@@ -157,6 +157,15 @@ After restart, `sample` returns the original receipt with checksum `2147450880`.
 The new request `next` runs on B and returns `2147516416`. To switch back, use
 `& $python -m backend.database activate $a` and restart the backend again.
 
+### Existing development databases
+
+New installations include provider input references. For a development
+runtime that already uses the separate roots above but predates this field,
+stop the backend, leave its PostgreSQL cluster running and execute
+`& $python -m backend.database upgrade` once before starting this version.
+The command adds the missing column and preserves existing client receipts.
+It is safe to repeat. It does not convert older directory layouts.
+
 ### Backend memory
 
 With the backend stopped, edit `Config/settings.json` under the runtime root. The optional
@@ -233,7 +242,8 @@ On a running, configured host use `gpu-on`, `diagnose device gpu` and `gpu-off`.
 Stop and start the host to change environments. The optional v1 provider is disabled
 by default. Enabling it now requires a dedicated worker command alongside
 the provider installation. See [Worker configuration and v1 pipes](docs/workers.md)
-for installation, the protocol, timeouts and verification. The public build
+and [Provider launch and authenticated diagnostics](docs/providers.md) for
+installation, generated interfaces, retry behavior and verification. The public build
 and tests need no external provider configuration.
 
 ## What runs where
@@ -248,8 +258,8 @@ and tests need no external provider configuration.
   `backend/domain/` defines diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.
 - `backend/adapters/` handles Windows locks and containment, supervision,
-  runtime files, loopback transport and the PostgreSQL ledger. The existing
-  module commands and the v1 provider imports remain available under `backend`.
+  runtime files, loopback transport and the PostgreSQL ledger. Providers
+  use the generated interfaces and receive their launch data over stdin.
 - `backend/workers/` manages persistent child processes. A Windows Job Object
   contains the backend and its children. One CPU worker starts by default.
   GPU execution is opt-in. PostgreSQL and the detached supervisor run outside

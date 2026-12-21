@@ -11,7 +11,9 @@ from pythia_api.v1 import worker_pb2 as pb
 def main(mode):
     first = receive(sys.stdin.buffer, pb.Command())
     ready = pb.Reply(
-        identity=first.identity, pid=os.getpid(), ready=pb.Ready(capabilities=["diagnostic"])
+        identity=first.identity,
+        pid=os.getpid(),
+        ready=pb.Ready(capabilities=["diagnostic", "input-ref"]),
     )
     if mode == "version":
         ready.identity.major += 1
@@ -21,6 +23,8 @@ def main(mode):
         ready.pid = int(sys.argv[2])
     if mode == "capability":
         ready.ready.ClearField("capabilities")
+    if mode == "legacy":
+        ready.ready.capabilities.remove("input-ref")
     send(sys.stdout.buffer, ready)
     last = None
     while True:

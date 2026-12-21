@@ -14,11 +14,32 @@ service Provider {
   rpc GetCapabilities(Empty) returns (Capabilities);
 }
 
+// Served by the backend. Provider calls in both directions require
+// authorization, x-pythia-launch and x-pythia-instance metadata.
+service ProviderGateway {
+  rpc SubmitDiagnostic(ProviderSubmission) returns (Receipt);
+}
+
 message Empty {}
 message Capabilities {
   uint32 contract_major = 1;
   repeated string features = 2;
   string instance = 3;
+  string launch = 4;
+  repeated WorkerRequirement workers = 5;
+}
+message WorkerRequirement {
+  string worker_type = 1;
+  uint32 cpu_slots = 2;
+  uint32 memory_mib = 3;
+  uint32 gpu_slots = 4;
+  uint32 vram_mib = 5;
+}
+message ProviderSubmission {
+  string submission_id = 1;
+  string dataset = 2;
+  string worker_type = 3;
+  bytes input_ref = 4;  // Opaque. Only the configured worker interprets it.
 }
 message Health {
   uint32 contract_major = 1;

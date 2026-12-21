@@ -10,6 +10,7 @@ class Diagnostic:
     key: str
     dataset: str
     executor: str
+    input_ref: bytes = b""
 
     def validate(self) -> None:
         if str(UUID(self.key)) != self.key:
@@ -24,7 +25,7 @@ class Diagnostic:
             raise ValueError("Dataset version mismatch")
 
     def retry(self, saved: tuple):
-        version, executor, *receipt = saved
-        if (self.dataset, self.executor) != (version, executor):
+        version, executor, input_ref, *receipt = saved
+        if (self.dataset, self.executor, self.input_ref) != (version, executor, input_ref):
             raise ValueError("Submission ID already used for another request")
         return tuple(receipt)

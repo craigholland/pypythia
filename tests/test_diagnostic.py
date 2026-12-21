@@ -13,9 +13,9 @@ def test_idempotency():
     version = "a" * 64
     d = Diagnostic(str(uuid.uuid4()), version, "cpu")
     d.validate()
-    assert d.retry((version, "cpu", 2, 3, 4)) == (2, 3, 4)
+    assert d.retry((version, "cpu", b"", 2, 3, 4)) == (2, 3, 4)
     with pytest.raises(ValueError, match="another request"):
-        d.retry((version, "gpu", 2, 3, 4))
+        d.retry((version, "gpu", b"", 2, 3, 4))
     with pytest.raises(ValueError, match="version mismatch"):
         d.require_active("b" * 64)
     with pytest.raises(ValueError, match="dataset version"):
@@ -30,7 +30,7 @@ def test_committed_receipt_skips_dispatch_and_inactive_check(tmp_path, monkeypat
     monkeypatch.setattr(ledger, "connection", lambda: db)
     row = db.__enter__.return_value.execute.return_value.fetchone
     request = Diagnostic(str(uuid.uuid4()), "a" * 64, "cpu")
-    row.return_value = (request.dataset, "cpu", 2, 3, 4)
+    row.return_value = (request.dataset, "cpu", b"", 2, 3, 4)
     compute = MagicMock(side_effect=AssertionError("Unexpected dispatch"))
     assert ledger.submit(request, "b" * 64, compute) == (2, 3, 4)
     row.return_value = None
