@@ -3,6 +3,7 @@
 import os
 import sys
 import time
+from pathlib import Path
 
 from backend.workers.protocol import receive, send
 from pythia_api.v1 import worker_pb2 as pb
@@ -10,6 +11,9 @@ from pythia_api.v1 import worker_pb2 as pb
 
 def main(mode):
     first = receive(sys.stdin.buffer, pb.Command())
+    if mode == "stall-start":
+        Path(sys.argv[2]).write_text(str(os.getpid()))
+        time.sleep(30)
     ready = pb.Reply(
         identity=first.identity,
         pid=os.getpid(),

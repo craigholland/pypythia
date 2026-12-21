@@ -4,7 +4,7 @@ import secrets
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pywintypes
@@ -25,7 +25,15 @@ class Unavailable(RuntimeError):
 
 
 class Worker:
-    def __init__(self, kind: str, argv: list[str], version: str, location: Path):
+    def __init__(
+        self,
+        kind: str,
+        argv: list[str],
+        version: str,
+        location: Path,
+        *,
+        cancel: threading.Event | None = None,
+    ):
         self.kind = kind
         self.version = version
         self.instance = secrets.token_hex(16)
@@ -41,7 +49,7 @@ class Worker:
         self.io = ThreadPoolExecutor(max_workers=1)
         try:
             init = pb.Initialize(read_path=str(location))
-            ready = self._exchange(pb.Command(initialize=init), "ready", 20)
+            ready = self._exchange(pb.Command(initialize=init), "ready", 20, cancel)
             if "diagnostic" not in ready.ready.capabilities:
                 raise RuntimeError("Missing diagnostic capability")
             if kind.startswith("extension") and "input-ref" not in ready.ready.capabilities:
@@ -61,7 +69,13 @@ class Worker:
             send(proc.stdin, command)
         return receive(proc.stdout, pb.Reply())
 
-    def _exchange(self, command: pb.Command, expected: str, timeout: float):
+    def _exchange(
+        self,
+        command: pb.Command,
+        expected: str,
+        timeout: float,
+        cancel: threading.Event | None = None,
+    ):
         command.identity.CopyFrom(
             pb.Identity(
                 major=MAJOR,
@@ -77,8 +91,12 @@ class Worker:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Worker deadline exceeded")
-            wait = min(remaining, HEARTBEAT) if expected == "result" else remaining
-            reply = pending.result(wait)
+            if cancel is not None:
+                if cancel.is_set():
+                    raise RuntimeError("Worker startup cancelled")
+                if not wait([pending], timeout=min(remaining, 0.1)).done:
+                    continue
+            reply = pending.result(min(remaining, HEARTBEAT) if expected == "result" else remaining)
             if time.monotonic() > deadline:
                 raise TimeoutError("Worker deadline exceeded")
             if reply.identity != command.identity or (self.pid and reply.pid != self.pid):

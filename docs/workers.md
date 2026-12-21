@@ -99,11 +99,16 @@ future research-engine work. Neither has a v1 command.
 - Reconciliation removes the retiring worker, ends its subtree and closes
   its pipes before creating a replacement with a new instance and new pipes.
   GPU release and shutdown remove workers from selection before draining an
-  active exchange. A failed pipe is never reused. The shared recovery budget
-  remains in effect.
+  active exchange. A failed pipe is never reused. Replacement startup runs
+  outside the inventory lock. A release or stop cancels an unfinished
+  handshake and closes a replacement that became ready during cancellation.
 - Health reports the currently registered worker PIDs. During replacement a
   running backend can briefly report fewer workers, including zero. Wait for
   a new PID and the expected count before relying on restored capacity.
+  The additive v1 fields `worker_recovery` and `gpu_enabled` distinguish
+  [per-type recovery](../README.md#recovery-and-compatibility) from provider
+  connectivity and explicit GPU release. Regenerate both clients with the
+  standard local build after updating the schema.
 - Every worker inherits the backend's memory-limited Windows Job Object.
   Before resuming the suspended executable, the backend also puts it in a
   nested kill-on-close job. That lets the host retire a single launcher and

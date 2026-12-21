@@ -147,6 +147,8 @@ def test_missing_heartbeat_replaces_entire_tree(pool, monkeypatch):
     pool.reconcile()
     assert not psutil.wait_procs(processes, timeout=3)[1]
     assert worker.child.proc.stdout.closed and worker.child.proc.stdin.closed
+    pool.starting["extension"][0].result(timeout=5)
+    pool.reconcile()
     (replacement,) = pool.workers
     assert worker.instance != replacement.instance
     with pytest.raises(RuntimeError, match="interrupted"):

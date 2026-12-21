@@ -58,6 +58,7 @@ export function App() {
   const generation = useRef(0);
   const available = executors(s);
   const online = s.state === "running";
+  const gpuEnabled = s.gpu_enabled || !!s.gpu_pid;
   const submitReady =
     available.includes(selection) && /^[a-zA-Z0-9_-]{1,60}$/.test(label);
   async function act(action: string) {
@@ -138,9 +139,11 @@ export function App() {
         ? "—"
         : s.gpu_pid
           ? "Active"
-          : s.gpu_configured
-            ? "Idle"
-            : "Unconfigured",
+          : gpuEnabled
+            ? "Recovering"
+            : s.gpu_configured
+              ? "Idle"
+              : "Unconfigured",
     ],
     ["PostgreSQL", !online ? "—" : s.database_ready ? "Ready" : "Offline"],
     ["Provider", online ? s.provider_status : "—"],
@@ -220,6 +223,21 @@ export function App() {
             {s.reason} {error}
           </div>
         )}
+        {online &&
+          s.worker_recovery?.map((worker) => (
+            <div
+              key={worker.worker_type}
+              role="status"
+              className="mt-4 rounded-md bg-amber-100 p-3"
+            >
+              <strong>{names[worker.worker_type] ?? worker.worker_type}</strong>{" "}
+              {worker.available ? "has reduced capacity" : "is unavailable"}.{" "}
+              {worker.reason}.{" "}
+              {worker.retry_after_seconds
+                ? `Automatic retry in ${worker.retry_after_seconds}s.`
+                : "Waiting for a replacement to report ready."}
+            </div>
+          ))}
         <section className="metrics grid grid-cols-4">
           {metrics.map(([name, value]) => (
             <div key={name}>
@@ -234,9 +252,9 @@ export function App() {
             {online && s.gpu_configured && (
               <button
                 disabled={busy}
-                onClick={() => act(s.gpu_pid ? "gpu-off" : "gpu-on")}
+                onClick={() => act(gpuEnabled ? "gpu-off" : "gpu-on")}
               >
-                {s.gpu_pid ? "Release GPU" : "Enable GPU"}
+                {gpuEnabled ? "Release GPU" : "Enable GPU"}
               </button>
             )}
           </div>

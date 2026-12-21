@@ -3,7 +3,8 @@
 import os
 import threading
 import time
-from collections import deque
+from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import psutil
@@ -13,16 +14,22 @@ from ..adapters.provider import Session, bootstrap, negotiate, validate
 from ..adapters.runtime import event
 from .channel import Unavailable, Worker
 from .launch import Child, registry
+from .recovery import Recovery
 
 
 class Pool:
+    """One lifecycle writer. Health and dispatch only take the short inventory lock."""
+
     def __init__(self, enabled: bool, version: str, location: Path, configured: object):
         self.commands = registry(enabled, configured)
         self.version = version
         self.location = location
         self.workers: list[Worker] = []
         self.lock = threading.Lock()
-        self.losses: deque[float] = deque()
+        self.targets: Counter[str] = Counter()
+        self.recovery = {kind: Recovery() for kind in self.commands}
+        self.starters = ThreadPoolExecutor(max_workers=len(self.commands))
+        self.starting: dict[str, tuple[Future[Worker], threading.Event]] = {}
         self.next_cpu = 0
 
     def add(self, *kinds: str):
@@ -31,19 +38,42 @@ class Pool:
         ready = []
         try:
             for kind in kinds:
-                ready.append(Worker(kind, self.commands[kind], self.version, self.location))
+                # Re-enabling a GPU must not bypass its cooldown.
+                if not self.recovery[kind].retry_at:
+                    ready.append(Worker(kind, self.commands[kind], self.version, self.location))
         except Exception:
             for worker in ready:
                 worker.close()
             raise
         with self.lock:
+            self.targets.update(kinds)
             self.workers.extend(ready)
 
-    def remove(self, *workers: Worker):
+    def _detach(self, workers: list[Worker]):
+        # Caller holds the inventory lock. Invalidate earlier dispatch snapshots.
+        for worker in workers:
+            worker.closing = True
+            self.workers.remove(worker)
+
+    def _cancel_start(self, kind: str):
+        if kind not in self.starting:
+            return
+        future, cancel = self.starting.pop(kind)
+        cancel.set()
+        try:
+            ready = future.result()
+        except Exception:
+            return  # Worker disposes its child on failed or cancelled initialization.
+        ready.close()  # Readiness raced the cancellation.
+
+    def disable(self, *kinds: str):
         with self.lock:
-            for worker in workers:
-                worker.closing = True
-                self.workers.remove(worker)
+            for kind in kinds:
+                self.targets.pop(kind, None)
+            workers = [w for w in self.workers if w.kind in kinds]
+            self._detach(workers)
+        for kind in kinds:
+            self._cancel_start(kind)
         for worker in workers:
             worker.close()
 
@@ -51,21 +81,71 @@ class Pool:
         with self.lock:
             return [w for w in self.workers if w.kind == kind and not w.retiring]
 
-    def replace(self, worker):
-        self.remove(worker)
-        now = time.monotonic()
-        while self.losses and self.losses[0] < now - 60:
-            self.losses.popleft()
-        self.losses.append(now)
-        event("worker_lost", child=worker.pid)
-        if len(self.losses) > 3:
-            raise ValueError("Worker recovery limit exceeded. Inspect backend.log.")
-        self.add(worker.kind)
+    def inventory(self):
+        with self.lock:
+            now = time.monotonic()
+            pids: dict[str, list[int]] = {k: [] for k in self.targets}
+            for worker in self.workers:
+                if not worker.retiring:
+                    pids[worker.kind].append(worker.pid)
+            issues = []
+            for kind, count in self.targets.items():
+                if len(pids[kind]) < count:
+                    budget = self.recovery[kind]
+                    reason = budget.reason or "Starting replacement"
+                    issues.append((kind, reason, budget.remaining(now), bool(pids[kind])))
+            return pids, issues
+
+    def _lost(self, kind: str, worker: Worker | None):
+        budget = self.recovery[kind]
+        with self.lock:
+            budget.lost(time.monotonic(), startup=worker is None)
+            # Exhaustion applies to the whole type, even if a sibling survived.
+            removed = [
+                w for w in self.workers if w.kind == kind and (budget.retry_at or w is worker)
+            ]
+            self._detach(removed)
+        if budget.retry_at:
+            self._cancel_start(kind)
+        for item in removed:
+            item.close()
+        event("worker_lost", kind=kind, child=worker.pid if worker else 0, reason=budget.reason)
 
     def reconcile(self):
         for worker in self.workers.copy():
-            if not worker.healthy():
-                self.replace(worker)
+            if not worker.closing and not worker.healthy():
+                self._lost(worker.kind, worker)
+
+        for kind, target in self.targets.items():
+            self._refill(kind, target)
+
+    def _refill(self, kind: str, target: int):
+        budget = self.recovery[kind]
+        if kind in self.starting:
+            future, _ = self.starting[kind]
+            if not future.done():
+                return
+            del self.starting[kind]
+            try:
+                ready = future.result()
+            except Exception:
+                self._lost(kind, None)
+                return
+            with self.lock:
+                self.workers.append(ready)
+                budget.ready()
+
+        # One start per type at a time, including a single probe after exhaustion.
+        # Count retiring pipes until the next poll has disposed of them.
+        if sum(w.kind == kind for w in self.workers) >= target or budget.remaining(
+            time.monotonic()
+        ):
+            return
+        cancel = threading.Event()
+        future = self.starters.submit(
+            Worker, kind, self.commands[kind], self.version, self.location, cancel=cancel
+        )
+        self.starting[kind] = future, cancel
 
     def compute(self, executor: str, key: str, input_ref: bytes = b""):
         workers = self.of_kind(executor)
@@ -81,10 +161,18 @@ class Pool:
                 return worker.check(key, input_ref)
             except Unavailable:
                 continue
+        with self.lock:
+            if executor in self.targets:
+                budget = self.recovery[executor]
+                if budget.reason:
+                    seconds = budget.remaining(time.monotonic())
+                    action = f"Retry in {seconds}s" if seconds else "Wait for replacement readiness"
+                    raise RuntimeError(f"{executor} is unavailable. {budget.reason}. {action}.")
         raise RuntimeError(f"{executor} is unavailable")
 
     def close(self):
-        self.remove(*self.workers)
+        self.disable(*self.targets)
+        self.starters.shutdown()
 
 
 class Provider:

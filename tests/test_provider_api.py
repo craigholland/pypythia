@@ -20,6 +20,8 @@ def test_versioned_contract():
         pb.Capabilities: "contract_major:13 features:9* instance:9 launch:9 workers:WorkerRequirement*",
         pb.WorkerRequirement: "worker_type:9 cpu_slots:13 memory_mib:13 gpu_slots:13 vram_mib:13",
         pb.ProviderSubmission: "submission_id:9 dataset:9 worker_type:9 input_ref:12",
+        pb.Health: "contract_major:13 backend_pid:13 supervisor_pid:13 cpu_pids:13* gpu_pid:13 gpu_configured:8 provider_enabled:8 provider_ready:8 provider_status:9 features:9* dataset:9 database_ready:8 launch:9 worker_recovery:WorkerRecovery* gpu_enabled:8",
+        pb.WorkerRecovery: "worker_type:9 reason:9 retry_after_seconds:13 available:8",
         pb.Submission: "submission_id:9 dataset:9 executor:9",
         pb.Receipt: "submission_id:9 row_count:4 checksum:4 worker_pid:13",
     }
