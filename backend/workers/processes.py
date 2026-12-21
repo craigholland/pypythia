@@ -10,17 +10,19 @@ from pathlib import Path
 import psutil
 import pywintypes
 
-from ..adapters.provider import Session, bootstrap, negotiate, validate
-from ..adapters.runtime import event
-from .channel import Unavailable, Worker
-from .launch import Child, registry
-from .recovery import Recovery
+from backend.adapters.provider import Session, bootstrap, negotiate, validate
+from backend.adapters.runtime import event
+from backend.domain.errors import Unavailable
+from backend.workers.channel import Worker
+from backend.workers.launch import Child, registry
+from backend.workers.recovery import Recovery
 
 
 class Pool:
     """One lifecycle writer. Health and dispatch only take the short inventory lock."""
 
     def __init__(self, enabled: bool, version: str, location: Path, configured: object):
+        """Register commands and initialize independent replacement budgets without launching workers."""
         self.commands = registry(enabled, configured)
         self.version = version
         self.location = location
@@ -33,6 +35,7 @@ class Pool:
         self.next_cpu = 0
 
     def add(self, *kinds: str):
+        """Prepare workers before publishing targets together, retaining existing cooldowns."""
         if any(kind not in self.commands for kind in kinds):
             raise ValueError("Unregistered worker type")
         ready = []
@@ -50,6 +53,7 @@ class Pool:
             self.workers.extend(ready)
 
     def _detach(self, workers: list[Worker]):
+        """Invalidate old snapshots and remove workers while holding the inventory lock."""
         # Caller holds the inventory lock. Invalidate earlier dispatch snapshots.
         for worker in workers:
             worker.closing = True
@@ -70,6 +74,7 @@ class Pool:
         return ready.close()  # Readiness raced the cancellation.
 
     def disable(self, *kinds: str):
+        """Cancel starts and drain a type without erasing losses observed during release."""
         with self.lock:
             for kind in kinds:
                 self.targets.pop(kind, None)
@@ -85,10 +90,12 @@ class Pool:
                 self.recovery[worker.kind].lost(time.monotonic())
 
     def of_kind(self, kind: str):
+        """Snapshot workers of one type excluding pipes already marked for retirement."""
         with self.lock:
             return [w for w in self.workers if w.kind == kind and not w.retiring]
 
     def inventory(self):
+        """Snapshot target PIDs and recovery delays without waiting for an exchange."""
         with self.lock:
             now = time.monotonic()
             pids: dict[str, list[int]] = {k: [] for k in self.targets}
@@ -104,6 +111,7 @@ class Pool:
             return pids, issues
 
     def _lost(self, kind: str, worker: Worker | None):
+        """Charge one failure and retire the whole type if its rolling budget is exhausted."""
         budget = self.recovery[kind]
         with self.lock:
             budget.lost(time.monotonic(), startup=worker is None)
@@ -119,6 +127,7 @@ class Pool:
         event("worker_lost", kind=kind, child=worker.pid if worker else 0, reason=budget.reason)
 
     def reconcile(self):
+        """Poll existing workers and refill deficits without blocking on child startup."""
         for worker in self.workers.copy():
             if not worker.closing and not worker.healthy():
                 self._lost(worker.kind, worker)
@@ -127,6 +136,7 @@ class Pool:
             self._refill(kind, target)
 
     def _refill(self, kind: str, target: int):
+        """Collect completed starts and schedule eligible replacements within the target count."""
         budget = self.recovery[kind]
         if kind in self.starting:
             future, _ = self.starting[kind]
@@ -155,6 +165,7 @@ class Pool:
         self.starting[kind] = future, cancel
 
     def compute(self, executor: str, key: str, input_ref: bytes = b""):
+        """Try free matching pipes until one accepts the command. Never replay a started exchange."""
         workers = self.of_kind(executor)
         if executor == "cpu" and workers:
             with self.lock:
@@ -178,6 +189,7 @@ class Pool:
         raise RuntimeError(f"{executor} is unavailable")
 
     def close(self):
+        """Release targeted processes and wait for the startup executor to finish."""
         self.disable(*self.targets)
         self.starters.shutdown()
 
@@ -188,6 +200,7 @@ class Provider:
     STABLE_SECONDS = 60
 
     def __init__(self, dataset: str, commands: dict, memory_mib: int):
+        """Capture required worker kinds and initialize the independent provider retry budget."""
         self.dataset = dataset
         self.configured = {"extension", "extension-gpu"}.intersection(commands)
         self.memory_mib = memory_mib
@@ -200,11 +213,13 @@ class Provider:
 
     @property
     def proc(self):
+        """Current launcher handle, absent between attempts or when disabled."""
         child = self.child
         return child.proc if child else None
 
     @property
     def active(self) -> Session | None:
+        """Return the negotiated session only while its particular child is still live."""
         # The callback can arrive between process death and the next poll.
         session = self.session
         proc = self.proc
@@ -214,10 +229,12 @@ class Provider:
 
     @property
     def features(self) -> tuple[str, ...]:
+        """Report negotiated worker types or an empty tuple during provider loss."""
         current = self.active
         return current.features if current else ()
 
     def start(self):
+        """Launch an isolated provider and publish its session only after authenticated negotiation."""
         exe = Path(os.getenv("PYPYTHIA_PROVIDER_PYTHON", ""))
         root = Path(os.getenv("PYPYTHIA_PROVIDER_ROOT", ""))
         if (
@@ -251,6 +268,7 @@ class Provider:
             raise
 
     def poll(self):
+        """Detect loss and advance bounded backoff. Only sustained readiness resets the budget."""
         if self.proc is not None and self.proc.poll() is None:
             if (
                 self.ready_since is not None
@@ -279,6 +297,7 @@ class Provider:
             event("provider_retry_failed", attempt=self.attempts)
 
     def close(self):
+        """Revoke the session before stopping its process tree and closing pipes."""
         self.session = None
         self.ready_since = None
         if self.child:

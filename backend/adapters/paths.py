@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 def runtime_root() -> Path:
+    """Resolve exactly one absolute operator-selected runtime or development home."""
     home = os.getenv("PYPYTHIA_HOME")
     runtime = os.getenv("PYPYTHIA_RUNTIME")
     if bool(home) == bool(runtime):
@@ -17,30 +18,37 @@ def runtime_root() -> Path:
 
 
 def credential(name: str) -> Path:
+    """Locate a protected credential without reading its contents."""
     return runtime_root() / "Credentials" / name
 
 
 def control(name: str) -> Path:
+    """Route a control filename to the runtime configuration or state directory."""
     folder = "Config" if name in {"settings.json", "active.json"} else "State"
     return runtime_root() / folder / name
 
 
 def log(name: str) -> Path:
+    """Locate one process log under the active runtime."""
     return runtime_root() / "Logs" / name
 
 
 @dataclass(frozen=True)
 class Storage:
+    """Resolved, disjoint runtime, PostgreSQL and dataset roots for one installation."""
+
     runtime: Path
     postgresql: Path
     datasets: Path
 
     @property
     def data(self) -> Path:
+        """PostgreSQL cluster directory below its protected root."""
         return self.postgresql / "Data"
 
     @classmethod
     def new(cls, postgresql: Path | None, datasets: Path | None):
+        """Validate proposed locations and reject existing roots before initialization."""
         runtime = runtime_root()
         if os.getenv("PYPYTHIA_HOME") and any(
             (runtime.parent / file).exists() for file in ("settings.json", "Config/settings.json")
@@ -59,6 +67,7 @@ class Storage:
 
     @classmethod
     def configured(cls, settings: dict):
+        """Reload persisted locations and refuse settings from another runtime."""
         saved = settings["roots"]
         roots = cls(*(Path(saved[key]) for key in ("runtime", "postgresql", "datasets")))
         if roots.runtime != runtime_root():
@@ -67,9 +76,11 @@ class Storage:
         return roots
 
     def directories(self):
+        """List roots in stable initialization order."""
         return self.runtime, self.postgresql, self.datasets
 
     def initialize(self, protect):
+        """Create and protect each fresh root before adding its internal directories."""
         for root in self.directories():
             root.mkdir(parents=True)
             protect(root)
@@ -79,6 +90,7 @@ class Storage:
             (self.datasets / folder).mkdir()
 
     def settings(self):
+        """Serialize absolute paths under the stable settings keys."""
         return {
             "runtime": str(self.runtime),
             "postgresql": str(self.postgresql),
@@ -86,6 +98,7 @@ class Storage:
         }
 
     def validate(self):
+        """Reject aliases, nested roots and storage inside a Git checkout."""
         for root in self.directories():
             if not root.is_absolute() or root.resolve() != root:
                 raise ValueError("Expected a resolved storage root")

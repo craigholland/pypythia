@@ -130,21 +130,29 @@ def test_replaced_session_cannot_dispatch_or_receive_replay(
     host, _, _ = provider
     host.start()
     original = host.active
-    service = engine.Engine(host.dataset, tmp_path / "file", False, None, 4096)
-    service.provider = host
-    service.pool.compute = Mock(side_effect=AssertionError("Unexpected dispatch"))
+    from backend.domain.diagnostic import Receipt, Stored
+    from backend.domain.errors import Draining
+    from backend.workers.host import Host
+
+    storage = Mock()
+    workers = Host(host.dataset, tmp_path / "file", False, None, 4096)
+    workers.provider = host
+    workers.pool.compute = Mock(side_effect=AssertionError("Unexpected dispatch"))
+    service = engine.Engine(host.dataset, storage, workers)
     task = Diagnostic("39e2fd99-bc64-4713-a1ee-e22cc75df265", host.dataset, "extension", b"ref")
 
-    def wait_for_ledger(request, active, compute):
+    def wait_for_ledger(key):
         host.close()
         host.start()
         assert host.active is not original
-        return (1, 2, 3) if replay else compute(request)
+        return Stored(task, Receipt(1, 2, 3)) if replay else None
 
-    monkeypatch.setattr(engine.ledger, "submit", wait_for_ledger)
-    with pytest.raises(engine.Draining):
-        service.submit(task, original)
-    service.pool.compute.assert_not_called()
+    storage.lookup.side_effect = wait_for_ledger
+    with pytest.raises(Draining):
+        service.submit(task, original.grant)
+    workers.pool.compute.assert_not_called()
+    storage.commit.assert_not_called()
+    workers.close()
 
 
 def test_failed_windows_relaunch_consumes_only_provider_budget(provider, monkeypatch):

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./main";
-import type { Snapshot } from "./health";
+import { running, receipt } from "./fixtures.test-data";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -11,13 +11,7 @@ vi.mock("@grafloria/react", () => ({ GrafloriaFlow: () => null }));
 
 let view: HTMLDivElement;
 let root: Root;
-const running: Snapshot = {
-  state: "running",
-  database_ready: true,
-  gpu_pid: 7,
-  gpu_configured: true,
-};
-let snapshot: Snapshot;
+let snapshot: unknown;
 function delayedResponse() {
   let resolve!: (value: unknown) => void;
   let reject!: (reason: Error) => void;
@@ -47,7 +41,9 @@ beforeEach(() => {
   invoke
     .mockReset()
     .mockImplementation((_cmd, args) =>
-      args.action === "diagnose" ? pending.promise : Promise.resolve(snapshot),
+      args.action === "diagnose" || args.action === "receipt"
+        ? pending.promise
+        : Promise.resolve(snapshot),
     );
 });
 
@@ -70,6 +66,7 @@ test.each([true, false])(
       input,
       worker,
       button("New name"),
+      button("Get receipt"),
       button("Run check"),
     ]) {
       expect(control.disabled).toBe(true);
@@ -77,7 +74,7 @@ test.each([true, false])(
     await act(async () => button("New name").click());
     await act(async () => {
       if (success)
-        pending.resolve({ row_count: 1, checksum: 123, worker_pid: 7 });
+        pending.resolve({ ...receipt, row_count: "1", checksum: "123" });
       else pending.reject(new Error("lost response"));
     });
     expect(input.value).toBe(original);
@@ -89,6 +86,7 @@ test.each([true, false])(
       input,
       worker,
       button("New name"),
+      button("Get receipt"),
       button("Run check"),
     ]) {
       expect(control.disabled).toBe(false);
@@ -108,8 +106,9 @@ test("a failed GPU can be released without disabling other types", async () => {
     ...running,
     gpu_enabled: true,
     gpu_pid: 0,
+    provider_enabled: true,
     provider_ready: true,
-    features: ["extension-gpu"],
+    features: ["diagnostic", "extension", "extension-gpu"],
     worker_recovery: [
       {
         worker_type: "gpu",
@@ -151,7 +150,6 @@ test("conflict survives refresh, polling and out-of-order responses until correc
   invoke.mockReturnValueOnce(pending.promise);
   await act(async () => vi.advanceTimersByTime(4000));
   snapshot = {
-    ...running,
     state: "conflict",
     reason: "Configuration conflict",
   };
@@ -169,3 +167,167 @@ test("conflict survives refresh, polling and out-of-order responses until correc
   expect(button("Run check").disabled).toBe(false);
   expect(view.textContent).not.toContain("Configuration conflict");
 });
+
+test.each(["cpu", "extension-gpu"])(
+  "lookup by name ignores the %s selection and does not change saved choices",
+  async (selection) => {
+    snapshot = { ...running, gpu_enabled: false, gpu_pid: 0 };
+    localStorage.setItem("request", "previous");
+    localStorage.setItem("executor", selection);
+    await act(async () => root.render(<App />));
+    expect(button("Run check").disabled).toBe(selection !== "cpu");
+    expect(button("Get receipt").disabled).toBe(false);
+    await act(async () => button("Get receipt").click());
+    expect(button("Run check").disabled).toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith("operate", {
+      action: "receipt",
+      label: "previous",
+      executor: "",
+    });
+    await act(async () => pending.resolve(receipt));
+    expect(view.textContent).toContain(
+      BigInt(receipt.row_count).toLocaleString(),
+    );
+    expect(view.textContent).toContain("Checksum 18446744073709551615");
+    expect(localStorage.getItem("executor")).toBe(selection);
+    expect(invoke).toHaveBeenCalledTimes(3);
+  },
+);
+
+test("lookup needs a valid name and reachable storage, but no workers", async () => {
+  localStorage.setItem("request", "bad/name");
+  snapshot = { ...running, cpu_pids: [], gpu_enabled: false, gpu_pid: 0 };
+  await act(async () => root.render(<App />));
+  expect(button("Get receipt").disabled).toBe(true);
+  await act(async () => button("New name").click());
+  expect(button("Get receipt").disabled).toBe(false);
+  expect(button("Run check").disabled).toBe(true);
+  snapshot = { ...running, database_ready: false };
+  await act(async () => button("Refresh").click());
+  expect(button("Get receipt").disabled).toBe(true);
+  expect(button("Run check").disabled).toBe(true);
+});
+
+test.each(["missing", "malformed"])(
+  "a %s receipt never falls back to a submission",
+  async (kind) => {
+    await act(async () => root.render(<App />));
+    await act(async () => button("Get receipt").click());
+    await act(async () => {
+      if (kind === "missing") pending.reject(new Error("No saved request"));
+      else pending.resolve({ ...receipt, checksum: "18446744073709551616" });
+    });
+    expect(view.textContent).toContain(
+      kind === "missing" ? "No saved request" : "Invalid diagnostic receipt",
+    );
+    expect(view.textContent).not.toContain("Checksum");
+    expect(localStorage.getItem("request")).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(invoke).toHaveBeenLastCalledWith(
+      "operate",
+      expect.objectContaining({ action: "receipt" }),
+    );
+  },
+);
+
+test("a slow poll wins across ticks, then failure and malformed responses recover", async () => {
+  await act(async () => root.render(<App />));
+  invoke.mockReturnValueOnce(pending.promise);
+  await act(async () => vi.advanceTimersByTime(16000));
+  expect(invoke).toHaveBeenCalledTimes(3);
+  await act(async () => pending.resolve({ ...running, backend_pid: 202 }));
+  expect(view.textContent).toContain("PID 202");
+  invoke.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => vi.advanceTimersByTime(4000));
+  expect(view.textContent).toContain("offline");
+  expect(button("Get receipt").disabled).toBe(true);
+  invoke.mockResolvedValueOnce({ state: "running" });
+  await act(async () => vi.advanceTimersByTime(4000));
+  expect(view.textContent).toContain("Invalid backend status");
+  await act(async () => vi.advanceTimersByTime(4000));
+  expect(button("Get receipt").disabled).toBe(false);
+  expect(view.textContent).toContain("PID 101");
+  expect(view.querySelector('[role="alert"]')).toBeNull();
+});
+
+test.each([true, false])(
+  "manual refresh supersedes late startup, startup success=%s",
+  async (success) => {
+    invoke.mockReturnValueOnce(pending.promise);
+    await act(async () => root.render(<App />));
+    await act(async () => vi.advanceTimersByTime(8000));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => button("Refresh").click());
+    await act(async () => {
+      if (success) pending.resolve({ state: "stopped", reason: null });
+      else pending.reject(new Error("stale startup"));
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(view.textContent).toContain("PID 101");
+    expect(view.textContent).not.toContain("stale startup");
+  },
+);
+
+test("a failed refresh during startup still allows polling to recover", async () => {
+  invoke.mockReturnValueOnce(pending.promise);
+  await act(async () => root.render(<App />));
+  invoke.mockRejectedValueOnce(new Error("refresh failed"));
+  await act(async () => button("Refresh").click());
+  await act(async () => pending.resolve(running));
+  expect(view.textContent).toContain("refresh failed");
+  await act(async () => vi.advanceTimersByTime(4000));
+  expect(view.textContent).toContain("PID 101");
+});
+
+test("malformed startup reports a safe error and polling resumes", async () => {
+  invoke.mockResolvedValueOnce(receipt);
+  await act(async () => root.render(<App />));
+  expect(invoke).toHaveBeenLastCalledWith("mounted", {
+    snapshot: { error: "Error: Invalid backend status" },
+  });
+  expect(button("Run check").disabled).toBe(true);
+  await act(async () => vi.advanceTimersByTime(4000));
+  expect(button("Run check").disabled).toBe(false);
+});
+
+test.each(["Get receipt", "Run check", "Stop backend"])(
+  "%s outranks a late automatic failure",
+  async (action) => {
+    await act(async () => root.render(<App />));
+    const poll = delayedResponse();
+    invoke.mockReturnValueOnce(poll.promise);
+    await act(async () => vi.advanceTimersByTime(4000));
+    snapshot = { state: "stopped", reason: null };
+    await act(async () => button(action).click());
+    await act(async () => pending.resolve(receipt));
+    await act(async () => vi.advanceTimersByTime(8000));
+    expect(invoke).toHaveBeenCalledTimes(4);
+    await act(async () => poll.reject(new Error("stale failure")));
+    expect(view.textContent).not.toContain("stale failure");
+    expect(view.textContent).toContain(
+      action === "Stop backend" ? "stopped" : "Checksum",
+    );
+  },
+);
+
+test.each(["startup", "poll", "action"])(
+  "unmount discards a pending %s and clears the timer",
+  async (stage) => {
+    if (stage === "startup") invoke.mockReturnValueOnce(pending.promise);
+    await act(async () => root.render(<App />));
+    if (stage === "poll") {
+      invoke.mockReturnValueOnce(pending.promise);
+      await act(async () => vi.advanceTimersByTime(4000));
+    }
+    if (stage === "action")
+      await act(async () => button("Get receipt").click());
+    const count = invoke.mock.calls.length;
+    await act(async () => root.unmount());
+    await act(async () =>
+      pending.resolve(stage === "action" ? receipt : running),
+    );
+    await act(async () => vi.advanceTimersByTime(12000));
+    expect(invoke).toHaveBeenCalledTimes(count);
+    expect(view.textContent).toBe("");
+  },
+);

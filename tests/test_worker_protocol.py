@@ -231,3 +231,26 @@ def test_removal_drains_only_the_current_exchange(pool, monkeypatch, mode):
     assert worker.child.proc.stdout.closed and worker.child.proc.stdin.closed
     with pytest.raises(RuntimeError, match="retiring"):
         worker.check(str(uuid4()))
+
+
+def test_process_poll_keeps_idle_pipe_available(pool, monkeypatch):
+    worker = start(pool, "ok")
+    observed, resume = threading.Event(), threading.Event()
+    poll = worker.child.proc.poll
+
+    def observe():
+        if not observed.is_set():
+            observed.set()
+            assert resume.wait(5)
+        return poll()
+
+    monkeypatch.setattr(worker.child.proc, "poll", observe)
+    with ThreadPoolExecutor(1) as thread:
+        observation = thread.submit(worker.healthy)
+        try:
+            assert observed.wait(3)
+            assert pool.inventory()[1] == []
+            assert pool.compute("extension", str(uuid4())) == (1, 2, worker.pid)
+        finally:
+            resume.set()
+        assert observation.result(timeout=3)

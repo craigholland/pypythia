@@ -9,7 +9,7 @@ from test_live import cleanup, cli, wait_until
 from test_live_storage import DB, manage
 from test_live_workers import configure
 
-from backend.domain.diagnostic import Diagnostic
+from backend.domain.diagnostic import Diagnostic, Receipt, Stored
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
 
@@ -41,6 +41,10 @@ def exercise(stub, headers, version, proof, db):
     first = dict(submission_id=str(uuid4()), dataset=version, executor="extension")
     other = first | {"submission_id": str(uuid4())}
     pause, trace = proof.with_suffix(".pause"), proof.with_suffix(".dispatch")
+    with pytest.raises(grpc.RpcError) as absent:
+        stub.GetReceipt(pb.Submission(**first), metadata=headers, timeout=3)
+    assert absent.value.code() == grpc.StatusCode.NOT_FOUND
+    assert not trace.exists()
     pause.touch()
     try:
         original = submit.future(pb.Submission(**first), metadata=headers, timeout=10)
@@ -79,6 +83,7 @@ def exercise(stub, headers, version, proof, db):
 
     receipt = original.result(timeout=3)
     assert all(receipt == call.result(timeout=3) for call in duplicates)
+    assert stub.GetReceipt(pb.Submission(**first), metadata=headers, timeout=3) == receipt
     assert receipt.submission_id == first["submission_id"]
     assert db.execute(
         "SELECT submission_id::text,row_count,checksum,worker_pid FROM diagnostics"
@@ -94,11 +99,10 @@ def exercise(stub, headers, version, proof, db):
     from backend.adapters import ledger
 
     task = Diagnostic(receipt.submission_id, version, "extension")
-    assert ledger.commit(task, (1, 2, 3)) == (
-        receipt.row_count,
-        receipt.checksum,
-        receipt.worker_pid,
+    assert task.retry(ledger.commit(Stored(task, Receipt(1, 2, 3)))) == Receipt(
+        receipt.row_count, receipt.checksum, receipt.worker_pid
     )
+    changed = Diagnostic(task.key, version, "extension", b"changed")
     with pytest.raises(ValueError, match="another request"):
-        ledger.commit(Diagnostic(task.key, version, "extension", b"changed"), (1, 2, 3))
+        changed.retry(ledger.commit(Stored(changed, Receipt(1, 2, 3))))
     assert db.execute("SELECT count(*) FROM diagnostics").fetchone() == (2,)

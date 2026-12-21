@@ -60,14 +60,32 @@ $cli = '.\target\debug\pythia.exe'
 & $cli start
 & $cli diagnose sample cpu
 & $cli diagnose sample cpu
+& $cli receipt sample
 Start-Process -FilePath .\target\debug\pythia-desktop.exe
 ```
 
-Both requests return one receipt with checksum `2147450880`. A request name
+All three calls return the same receipt with checksum `2147450880`. A request name
 binds the dataset and executor. To retry after a client failure, reuse that name
 and executor. Choose a new name for new work. The Rust client saves the UUID and
 request on NTFS before sending it. Both clients take the version for a new name
 from authenticated health. PostgreSQL commits the receipt before the reply.
+If commit acknowledgement is lost, check for a receipt before retrying.
+
+Use **Get receipt** or `receipt NAME` to read a result by request name alone.
+The shared Rust client authenticates `Platform.GetReceipt` with the current
+launch and supplies the saved UUID, dataset and executor. The worker selection
+only affects **Run check**. Lookup works during worker cooldown, after GPU
+release or provider loss, and after a dataset change. It never creates a
+request or dispatches work. A missing local request, missing commit
+(`NOT_FOUND`), changed launch or unsupported backend produces an error.
+Refresh status after a launch change. To explicitly retry uncommitted work,
+use **Run check** or `diagnose NAME EXECUTOR` with the original inputs.
+
+The desktop polls status every four seconds, skipping ticks while a poll or
+user action is pending. Refresh supersedes earlier status replies. The native
+desktop bridge sends row counts and checksums as decimal strings so the view
+can show exact integers. The CLI retains numeric JSON fields.
+
 After a restart, retrying a saved name uses the new launch identity with the
 original UUID, version and executor. An exact committed match returns the saved
 receipt even if another version is active. Changed inputs are rejected. A request
@@ -140,6 +158,24 @@ staged rows, publishes a read-only `Published/<version>/sample.parquet` and
 records the version, relative path and SHA-256 checksum in
 `Manifests/<version>.json`. The checksum identifies the version. Repeating
 a publication cannot overwrite an existing version.
+
+A publisher holds an exclusive, delete-on-close Windows file in Staging for
+that version. A competing publisher can retry after the handle closes. If
+publication stops before the manifest appears, rerun the same publish command.
+It resumes an empty directory or a lone matching file after verification.
+An existing manifest always blocks republication. Leave unexpected files or
+links in place for inspection. The active version changes only on activation.
+
+**Synthetic Parquet v1**
+
+This schema names the format. The SHA-256 digest identifies the exact file
+bytes separately. Publishers and workers verify the digest, then decode those
+same bytes. Require exactly one signed Int64 column named `x` and 65,536 rows
+in file order. Required and optional Parquet fields are both compatible with
+v1. No value may be null. Row `i` (zero-based) equals `offset + i` with a
+starting offset in `0..2147483647`. Reject extra columns, casts, omissions,
+duplicates and reordering before computation. The original manifest format
+and existing valid versions remain unchanged.
 
 ```powershell
 $a = (& $cli status | ConvertFrom-Json).dataset
@@ -237,8 +273,9 @@ Repair requires exclusive ownership of both runtime locks. Stop requests target
 one launch. After sign-out or reboot, start the database separately if needed.
 
 The CLI and desktop check the API major, launch and `ENABLE_PYTHIA_CORE`
-before submitting a diagnostic or changing GPU state. A temporary provider
-outage in a matching deployment still allows ordinary CPU diagnostics.
+before looking up a receipt, submitting a diagnostic or changing GPU state.
+A temporary provider outage in a matching deployment still allows ordinary CPU
+diagnostics.
 Regenerate the bindings and rebuild both clients together after the v1 launch
 field change. Both mutation RPCs now require the current health response's
 `launch` in `x-pythia-launch` metadata. A replacement backend rejects an old
@@ -278,7 +315,8 @@ and tests need no external provider configuration.
 - `contracts/proto/` defines the v1 API. `backend/server.py` wires up one
   backend process. Within it, `backend/api/` authenticates gRPC calls and
   translates requests and responses. `backend/research_engine/` coordinates
-  diagnostic submissions, the worker pool and the optional provider.
+  diagnostic submissions, durable replay and status via injected capabilities.
+  `backend/workers/host.py` owns the pool and optional provider lifecycle.
 - `backend/market_data/` publishes and verifies the immutable synthetic fixture.
   `backend/domain/` defines diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.
