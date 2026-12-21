@@ -5,8 +5,10 @@ import os
 import time
 from pathlib import Path
 
+from . import paths
+
 HERE = Path(__file__).resolve().parents[1]
-HOME = Path(os.environ["PYPYTHIA_HOME"]).resolve()
+HOME = paths.runtime_root()  # v1 import compatibility
 for key in (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
@@ -19,7 +21,7 @@ for key in (
 
 
 def write(name, value):
-    p = HOME / name
+    p = paths.control(name)
     tmp = p.with_suffix("." + str(os.getpid()) + ".tmp")
     with tmp.open("w", encoding="utf8") as f:
         json.dump(value, f)
@@ -35,7 +37,15 @@ def write(name, value):
 
 
 def read(name):
-    return json.loads((HOME / name).read_text(encoding="utf8"))
+    path = paths.control(name)
+    # Windows can briefly deny a reader while another process replaces state.
+    for attempt in range(6):
+        try:
+            return json.loads(path.read_text(encoding="utf8"))
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.01)
 
 
 def job_memory_limit_bytes(settings: dict) -> int:
@@ -47,7 +57,7 @@ def job_memory_limit_bytes(settings: dict) -> int:
 
 def event(name, /, **data):
     record = dict(at=time.time(), pid=os.getpid(), event=name, **data)
-    with (HOME / f"{os.getpid()}.jsonl").open("a", encoding="utf8") as f:
+    with paths.log(f"{os.getpid()}.jsonl").open("a", encoding="utf8") as f:
         print(json.dumps(record), file=f, flush=True)
 
 
@@ -59,7 +69,7 @@ def connection():
         port=read("settings.json")["pgport"],
         dbname="research",
         user="pythia",
-        password=(HOME / "db.password").read_text().strip(),
+        password=paths.credential("db.password").read_text().strip(),
         connect_timeout=3,
         autocommit=True,
     )

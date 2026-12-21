@@ -5,8 +5,9 @@ import time
 
 from pythia_api.v1 import platform_pb2_grpc as api
 
+from ..adapters.paths import control
 from ..adapters.rpc import serve
-from ..adapters.runtime import HOME, event, read, write
+from ..adapters.runtime import event, read, write
 from ..research_engine.engine import Engine
 from .platform import Platform
 
@@ -19,7 +20,7 @@ def run(engine: Engine, cfg: dict):
     write("ready.json", {"launch": launch})
     try:
         while True:
-            if (HOME / "intent.json").exists() and read("intent.json")["launch"] == launch:
+            if control("intent.json").exists() and read("intent.json")["launch"] == launch:
                 break
             engine.poll()
             time.sleep(0.1)

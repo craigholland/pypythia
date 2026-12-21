@@ -6,8 +6,9 @@ import subprocess as sp
 import sys
 import time
 
+from . import paths
 from .native import take_lock
-from .runtime import HERE, HOME, event, read, write
+from .runtime import HERE, event, read, write
 
 ACTIVE = ("starting", "running", "recovering")
 MAX_FAILURES = 4
@@ -17,11 +18,11 @@ STALE = "Supervisor missing. Use stop to drain a remaining backend, or reset if 
 
 
 def state():
-    return read("state.json") if (HOME / "state.json").exists() else {"state": "new"}
+    return read("state.json") if paths.control("state.json").exists() else {"state": "new"}
 
 
 def action(launch: str):
-    if (HOME / "intent.json").exists():
+    if paths.control("intent.json").exists():
         intent = read("intent.json")
         if intent["launch"] == launch:
             return intent["action"]
@@ -67,7 +68,7 @@ def supervise(explicit, expected_launch=None):
             return
         failures.append(time.time())
         if code == 78 or len(failures) >= MAX_FAILURES:
-            if code == 78 and (HOME / "rejection.json").exists():
+            if code == 78 and paths.control("rejection.json").exists():
                 rejection = read("rejection.json")
                 if rejection["launch"] == launch:
                     detail = rejection["reason"]
@@ -95,7 +96,7 @@ def watch(proc, launch, failures):
             if now >= deadline:
                 terminate_backend(proc, launch)
         elif ready_at is None:
-            if (HOME / "ready.json").exists() and read("ready.json")["launch"] == launch:
+            if paths.control("ready.json").exists() and read("ready.json")["launch"] == launch:
                 ready_at = now
                 record("running", launch, failures=failures)
             elif now - start >= READY_TIMEOUT:
@@ -174,7 +175,7 @@ def control(cmd):
         if cmd == "open" and status == "stopped":
             return
         if status in ("stopped", "new"):
-            with (HOME / "backend.log").open("a") as log:
+            with paths.log("backend.log").open("a") as log:
                 sp.Popen(
                     [
                         sys.executable,

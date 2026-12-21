@@ -10,10 +10,9 @@ import pytest
 def supervisor(monkeypatch, tmp_path):
     monkeypatch.setenv("PYPYTHIA_HOME", str(tmp_path))
     from backend.adapters import lifecycle as lc
-    from backend.adapters import native, runtime
 
-    for module in (lc, native, runtime):
-        monkeypatch.setattr(module, "HOME", tmp_path)
+    for folder in ("State", "Logs"):
+        (tmp_path / "Runtime" / folder).mkdir(parents=True)
 
     now = 0.0
     launches = []

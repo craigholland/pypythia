@@ -43,14 +43,14 @@ from outside contributors on a machine holding sensitive data.
 ## Run a local diagnostic
 
 Use a native PostgreSQL 17 binary distribution with its matching `bin`, `lib` and
-`share` directories. Development was tested with 17.12. Point the variables below
-at its binary directory and a **new** local NTFS directory outside Git, respectively.
-No existing database is adopted. Initialization creates a restricted data directory,
-generates credentials, chooses loopback ports, starts its own cluster, and publishes
-one synthetic Parquet file. Use your regular Windows account.
+`share` directories. Development was tested with 17.12. Set `PYPYTHIA_PGBIN` to
+the binary directory. Use a new local NTFS home outside Git and your regular
+Windows account. Initialization generates credentials, chooses loopback ports,
+starts a new cluster and activates the first synthetic Parquet version.
 
 ```powershell
 $env:PYPYTHIA_PGBIN = 'C:\tools\pgsql\bin'
+Remove-Item Env:PYPYTHIA_RUNTIME -ErrorAction SilentlyContinue
 $env:PYPYTHIA_HOME = Join-Path $env:LOCALAPPDATA 'PyPythia\dev-01'
 $env:ENABLE_PYTHIA_CORE = 'false'
 $python = '.\.venv\Scripts\python.exe'
@@ -66,9 +66,12 @@ Start-Process -FilePath .\target\debug\pythia-desktop.exe
 Both requests return one receipt with checksum `2147450880`. A request name
 binds the dataset and executor. To retry after a client failure, reuse that name
 and executor. Choose a new name for new work. The Rust client saves the UUID and
-request on NTFS before sending it. PostgreSQL commits the receipt before the reply.
-The acceptance test interrupts the client while the insert is blocked, starts a
-fresh client, checks for one committed receipt and rejects changed inputs.
+request on NTFS before sending it. Both clients take the version for a new name
+from authenticated health. PostgreSQL commits the receipt before the reply.
+After a restart, retrying a saved name uses the new launch identity with the
+original UUID, version and executor. An exact committed match returns the saved
+receipt even if another version is active. Changed inputs are rejected. A request
+without a receipt requires its original version to be active.
 
 The first desktop launch can start the backend. Closing the window leaves supervision
 active in the signed-in, awake session. `status` only reads state. `restart` replaces
@@ -82,15 +85,81 @@ an independent lifetime. To finish a session, close the UI and run
 
 On subsequent sessions restore the same environment, start PostgreSQL with
 `& $python -m backend.database start` and run `& $cli start`. A failed startup
-may require repair and `& $cli reset` before starting. Check `state.json`,
-`backend.log`, per-process JSONL and `postgres.log` locally. Keep the entire
+may require repair and `& $cli reset` before starting. Check `State/state.json`
+and the backend, per-process JSONL and PostgreSQL logs in `Logs`. Keep the entire
 runtime directory confidential. RPC uses loopback TLS with separate bearer tokens.
 Any process with your Windows identity is within the trust boundary. The development
 certificate lasts 14 days. Use a fresh disposable runtime after expiry.
 
+### Storage locations
+
+With only `PYPYTHIA_HOME` set, the three roots below are siblings under that
+directory. Each root must be new, outside Git and separate from the others.
+Initialization checks all three before creating them. A flat 0.1.0 home needs
+its original software. Choose a fresh home for this build. There is no migration.
+
+| Default root | Contents |
+| --- | --- |
+| `Runtime` | `Config/settings.json`, `Config/active.json`, `Credentials`, `State`, `Requests` and `Logs` |
+| `PostgreSQL` | One native cluster in `Data` |
+| `Datasets` | Temporary files in `Staging`, immutable versions in `Published` and their records in `Manifests` |
+
+For custom locations, use this alternative initialization in a fresh session
+with the same Python and PostgreSQL binaries. Set `PYPYTHIA_RUNTIME` directly
+to choose the runtime directory. Each omitted storage option defaults to the
+corresponding sibling of that directory.
+
+```powershell
+Remove-Item Env:PYPYTHIA_HOME -ErrorAction SilentlyContinue
+$base = Join-Path $env:LOCALAPPDATA 'PyPythia\dev-02'
+$env:PYPYTHIA_RUNTIME = Join-Path $base 'control'
+$pg = Join-Path $base 'database\cluster'
+$sets = Join-Path $base 'research\versions'
+& $python -m backend.database init --postgresql $pg --datasets $sets
+```
+
+On every restart, restore exactly one absolute locator, `PYPYTHIA_HOME` or
+`PYPYTHIA_RUNTIME`. The clients and backend find `Config/settings.json` under
+the runtime root. Its `roots` object records the resolved runtime, PostgreSQL
+and dataset paths. The initialization options need no repetition. TLS files,
+tokens and passwords in `Credentials` are restricted to the current user and
+SYSTEM. Keep the runtime with its cluster. Removing it loses credentials and
+saved requests even though the other two roots survive.
+
+### Publish and activate a synthetic version
+
+Start with the running example above. Publishing writes a fresh fixture of
+65,536 consecutive integers starting at the requested offset. It checks the
+staged rows, publishes a read-only `Published/<version>/sample.parquet` and
+records the version, relative path and SHA-256 checksum in
+`Manifests/<version>.json`. The checksum identifies the version. Repeating
+a publication cannot overwrite an existing version.
+
+```powershell
+$a = (& $cli status | ConvertFrom-Json).dataset
+$b = & $python -m backend.database publish --offset 1
+if ($LASTEXITCODE) { throw 'Publication failed' }
+& $python -m backend.database activate $b
+if ($LASTEXITCODE) { throw 'Activation failed' }
+& $cli restart
+& $cli diagnose sample cpu
+& $cli diagnose next cpu
+```
+
+Publishing leaves the selection unchanged. Activation verifies the manifest
+and file before atomically replacing `Config/active.json`. The change applies
+on the next backend start. Until then, even a replacement worker uses the
+launch's original version and absolute read path. The host passes those as
+the final two arguments to the built-in worker command. Each worker verifies
+the bytes before decoding them.
+
+After restart, `sample` returns the original receipt with checksum `2147450880`.
+The new request `next` runs on B and returns `2147516416`. To switch back, use
+`& $python -m backend.database activate $a` and restart the backend again.
+
 ### Backend memory
 
-With the backend stopped, edit `settings.json` in `PYPYTHIA_HOME`. The optional
+With the backend stopped, edit `Config/settings.json` under the runtime root. The optional
 `job_memory_limit_gib` setting accepts a JSON integer from 1 through 1024.
 Omitting it keeps the 4 GiB default. For example, add `"job_memory_limit_gib": 6`
 for 6 GiB. At startup, check `backend.log` for the limit Windows reports in

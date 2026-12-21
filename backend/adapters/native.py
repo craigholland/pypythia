@@ -6,11 +6,11 @@ import os
 import win32api
 import win32job
 
-from .runtime import HOME
+from .paths import control
 
 
 def take_lock(name):
-    f = (HOME / (name + ".lock")).open("a+b")
+    f = control(name + ".lock").open("a+b")
     f.seek(0)
     try:
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)

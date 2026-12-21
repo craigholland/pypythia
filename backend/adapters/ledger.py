@@ -15,7 +15,7 @@ def ready() -> bool:
         return False
 
 
-def submit(request: Diagnostic, compute):
+def submit(request: Diagnostic, active: str, compute):
     with connection() as db, db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (request.key,))
         saved = db.execute(
@@ -24,6 +24,7 @@ def submit(request: Diagnostic, compute):
         ).fetchone()
         if saved is not None:
             return request.retry(saved)
+        request.require_active(active)
         result = compute(request.executor)
         db.execute(
             "INSERT INTO diagnostics(submission_id,dataset,executor,row_count,checksum,worker_pid) VALUES(%s,%s,%s,%s,%s,%s)",
