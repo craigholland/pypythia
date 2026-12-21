@@ -44,12 +44,12 @@ def forbidden(layer, name):
         if layer in {"backend.adapters", "backend.workers"}:
             return target in {"backend.server", "backend.api", "backend.research_engine"}
         if layer == "backend.api.platform":
-            return name.startswith(
+            return not name.startswith(
                 (
-                    "backend.adapters.ledger",
-                    "backend.adapters.database",
-                    "backend.adapters.runtime",
-                    "backend.workers",
+                    "backend.adapters.provider.Session",
+                    "backend.adapters.rpc.",
+                    "backend.domain.",
+                    "backend.research_engine.",
                 )
             )
     if layer == "backend.api.platform" and root in {"psycopg", "psycopg2"}:
@@ -156,6 +156,7 @@ def test_detect_infrastructure(statement, layer):
     ("module", "source", "violation"),
     [
         ("backend.api.platform", "import psycopg", "psycopg"),
+        ("backend.api.platform", "from backend import runtime", "backend.runtime"),
         ("backend.api.platform", "from backend.adapters import ledger", "backend.adapters.ledger"),
         ("backend.adapters.helper", "import backend.api", "backend.api"),
         ("backend.workers", "import pythia_core", "pythia_core"),

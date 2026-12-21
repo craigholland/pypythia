@@ -58,6 +58,7 @@ class Engine:
 
         Returns:
             The original receipt, or None if no commit is visible.
+
         Raises:
             ValueError: The request is malformed or conflicts with the stored inputs.
             StorageFailure: Absence cannot be established.
@@ -80,8 +81,10 @@ class Engine:
             task: Immutable submission, including the original version on retries.
             grant: Negotiated authority for provider calls only.
             time_left: This caller's remaining seconds when joining existing work.
+
         Returns:
             The winning committed receipt, which can outlive a worker or active dataset.
+
         Raises:
             ValueError: Invalid inputs, changed binding or inactive fresh request.
             PermissionError: Reference or executor exceeds the caller's grant.

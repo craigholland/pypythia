@@ -18,6 +18,7 @@ class Receipts(Protocol):
 
         Returns:
             The durable pair or None when the ID is absent.
+
         Raises:
             StorageFailure: The store or required schema is unavailable.
         """
@@ -28,6 +29,7 @@ class Receipts(Protocol):
 
         Args:
             candidate: Completed work whose key can never replace a durable binding.
+
         Raises:
             StorageFailure: Persistence failed or the committed winner could not be read.
             CommitUncertain: Acknowledgement was lost. Reconcile under the same ID.

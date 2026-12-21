@@ -102,3 +102,14 @@ def test_provider_authority_is_per_negotiation(task):
     with pytest.raises(ValueError):
         service.submit(replace(task, input_ref=b""), workers.grant)
     store.lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [psycopg.IntegrityError, psycopg.errors.SerializationFailure, psycopg.errors.DeadlockDetected],
+)
+def test_explicit_commit_rejection_is_not_a_lost_reply(db, task, failure):
+    db.execute.return_value.rowcount = 1
+    db.transaction.return_value.__exit__.side_effect = failure()
+    with pytest.raises(StorageFailure):
+        ledger.commit(Stored(task, Receipt(1, 2, 3)))

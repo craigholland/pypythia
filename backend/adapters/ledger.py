@@ -78,6 +78,15 @@ def commit(candidate: Stored) -> Stored:
     except psycopg.errors.UndefinedColumn as exc:
         raise UpgradeRequired from exc
     except (psycopg.Error, OSError, KeyError, ValueError) as exc:
-        if committing and not isinstance(exc, psycopg.IntegrityError):
+        # A server-reported rejection is distinct from losing the COMMIT reply.
+        rejected = isinstance(
+            exc,
+            (
+                psycopg.IntegrityError,
+                psycopg.errors.SerializationFailure,
+                psycopg.errors.DeadlockDetected,
+            ),
+        )
+        if committing and not rejected:
             raise CommitUncertain from exc
         raise StorageFailure from exc
