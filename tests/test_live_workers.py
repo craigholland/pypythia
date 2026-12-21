@@ -23,6 +23,17 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def install_provider(root, monkeypatch):
+    fixtures = Path(__file__).parent / "fixtures"
+    shutil.copytree(fixtures / "pythia_core", root / "pythia_core")
+    for name in ("platform_pb2.py", "platform_pb2_grpc.py", "launch_pb2.py"):
+        binding = Path("pythia_api/v1") / name
+        (root / binding.parent).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(binding, root / binding)
+    monkeypatch.setenv("PYPYTHIA_PROVIDER_ROOT", str(root))
+    monkeypatch.setenv("PYPYTHIA_PROVIDER_PYTHON", sys.executable)
+
+
 def configure(runtime, tmp_path, monkeypatch):
     env = tmp_path / "separate worker"
     sp.run(
@@ -60,8 +71,7 @@ def configure(runtime, tmp_path, monkeypatch):
     )
     settings.write_text(json.dumps(cfg))
     monkeypatch.setenv("ENABLE_PYTHIA_CORE", "true")
-    monkeypatch.setenv("PYPYTHIA_PROVIDER_ROOT", str(Path(__file__).parent / "fixtures"))
-    monkeypatch.setenv("PYPYTHIA_PROVIDER_PYTHON", sys.executable)
+    install_provider(tmp_path / "provider", monkeypatch)
     return exe, module, proof
 
 

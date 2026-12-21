@@ -40,7 +40,7 @@ def registry(enabled: bool, configured: object) -> dict[str, list[str]]:
 
 
 class Child:
-    def __init__(self, argv: list[str]):
+    def __init__(self, argv: list[str], *, provider_root: Path | None = None):
         # Inherit the host job. A nested job also lets us retire just this tree,
         # even if a venv launcher exits first. Assign before any user code runs.
         job = win32job.CreateJobObject(None, "")
@@ -49,19 +49,23 @@ class Child:
         limits["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(job, info, limits)
         self.job = job
-        env = os.environ.copy()
-        for name in (
-            "PYTHONPATH",
-            "PYTHONHOME",
-            "PYPYTHIA_PROVIDER_ROOT",
-            "PYPYTHIA_PROVIDER_PYTHON",
-        ):
-            env.pop(name, None)
+        if provider_root:
+            allowed = {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH"}
+            env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+        else:
+            env = os.environ.copy()
+            for name in (
+                "PYTHONPATH",
+                "PYTHONHOME",
+                "PYPYTHIA_PROVIDER_ROOT",
+                "PYPYTHIA_PROVIDER_PYTHON",
+            ):
+                env.pop(name, None)
         self.proc = sp.Popen(
             argv,
             stdin=sp.PIPE,
-            stdout=sp.PIPE,
-            cwd=HERE.parent,
+            stdout=sp.DEVNULL if provider_root else sp.PIPE,
+            cwd=provider_root or HERE.parent,
             env=env,
             creationflags=win32con.CREATE_SUSPENDED,
         )

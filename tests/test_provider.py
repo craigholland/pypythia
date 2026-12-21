@@ -1,11 +1,13 @@
 """Exercise provider negotiation and restart timing without sleeping."""
 
 import sys
-from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+from pythia_api.v1 import launch_pb2
+from pythia_api.v1 import platform_pb2 as pb
 
 
 @pytest.fixture
@@ -16,27 +18,36 @@ def provider(monkeypatch, tmp_path):
     from backend.workers import processes as proc
 
     clock = SimpleNamespace(now=0.0, handshake=0.0)
-    cap = proc.pb.Capabilities(contract_major=proc.MAJOR, features=["extension"])
+    cap = pb.Capabilities(
+        contract_major=1,
+        features=["extension"],
+        workers=[pb.WorkerRequirement(worker_type="extension", cpu_slots=1, memory_mib=512)],
+    )
+    host = proc.Provider("a" * 64, {"extension": []}, 4096)
 
-    def launch(*args, env, **kwargs):
-        cap.instance = env["PYPYTHIA_INSTANCE"]
-        return SimpleNamespace(pid=123, poll=Mock(return_value=None))
-
-    def negotiate(*args, **kwargs):
+    def negotiate(pipe, data):
+        assert not host.active and host.ready_since is None
         clock.now += clock.handshake
+        cap.instance = data.instance
+        cap.launch = data.launch
         return cap
 
+    def child(*args, **kwargs):
+        process = SimpleNamespace(pid=123, poll=Mock(return_value=None), stdin=None)
+        return SimpleNamespace(proc=process, terminate=Mock(), close_pipes=Mock())
+
     monkeypatch.setattr(proc, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(proc, "sp", SimpleNamespace(Popen=launch, DEVNULL=-1))
-    monkeypatch.setattr(proc, "read", lambda name: {"extport": 0})
-    monkeypatch.setattr(proc, "channel", nullcontext)
-    monkeypatch.setattr(proc, "metadata", lambda name: ())
+    monkeypatch.setattr(proc, "Child", child)
     monkeypatch.setattr(
-        proc.api, "ProviderStub", lambda conn: SimpleNamespace(GetCapabilities=negotiate)
+        proc,
+        "bootstrap",
+        lambda dataset: launch_pb2.ProviderLaunch(
+            instance="test", launch="launch", contract_major=1, submission_token="test-token"
+        ),
     )
+    monkeypatch.setattr(proc, "negotiate", negotiate)
     monkeypatch.setattr(proc, "event", Mock())
-    monkeypatch.setattr(proc, "end", Mock())
-    return proc.Provider(), clock, cap
+    return host, clock, cap
 
 
 def disconnect(provider, clock):
@@ -107,3 +118,41 @@ def test_initial_deployment_must_be_compatible(provider, monkeypatch):
     with pytest.raises(ValueError, match="Provider required"):
         host.start()
     assert host.proc is None and not host.features and host.attempts == 0
+
+
+@pytest.mark.parametrize("replay", [True, False])
+def test_replaced_session_cannot_dispatch_or_receive_replay(
+    provider, monkeypatch, tmp_path, replay
+):
+    from backend.domain.diagnostic import Diagnostic
+    from backend.research_engine import engine
+
+    host, _, _ = provider
+    host.start()
+    original = host.active
+    service = engine.Engine(host.dataset, tmp_path / "file", False, None, 4096)
+    service.provider = host
+    service.pool.compute = Mock(side_effect=AssertionError("Unexpected dispatch"))
+    task = Diagnostic("39e2fd99-bc64-4713-a1ee-e22cc75df265", host.dataset, "extension", b"ref")
+
+    def wait_for_ledger(request, active, compute):
+        host.close()
+        host.start()
+        assert host.active is not original
+        return (1, 2, 3) if replay else compute(request)
+
+    monkeypatch.setattr(engine.ledger, "submit", wait_for_ledger)
+    with pytest.raises(engine.Draining):
+        service.submit(task, original)
+    service.pool.compute.assert_not_called()
+
+
+def test_failed_windows_relaunch_consumes_only_provider_budget(provider, monkeypatch):
+    from backend.workers import processes as proc
+
+    host, clock, _ = provider
+    host.start()
+    monkeypatch.setattr(proc, "Child", Mock(side_effect=proc.psutil.NoSuchProcess(123)))
+    disconnect(host, clock)
+    assert host.attempts == 1 and host.ready_since is None and host.active is None
+    assert host.next_retry == clock.now + 2

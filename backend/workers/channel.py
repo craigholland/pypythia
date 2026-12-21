@@ -39,6 +39,8 @@ class Worker:
             ready = self._exchange(pb.Command(initialize=init), "ready", 20)
             if "diagnostic" not in ready.ready.capabilities:
                 raise RuntimeError("Missing diagnostic capability")
+            if kind.startswith("extension") and "input-ref" not in ready.ready.capabilities:
+                raise RuntimeError("Missing provider input reference support")
             self.pid = ready.pid
             event("worker_started", kind=kind, child=self.pid, launcher=self.child.proc.pid)
         except Exception as exc:
@@ -91,13 +93,13 @@ class Worker:
     def available(self):
         return not self.retiring and not self.owner.locked()
 
-    def check(self, key: str):
+    def check(self, key: str, input_ref: bytes = b""):
         if not self.owner.acquire(blocking=False):
             raise RuntimeError("Worker busy")
         try:
             if self.retiring:
                 raise RuntimeError("Worker retiring")
-            request = pb.Command(diagnostic=pb.Diagnostic(submission_id=key))
+            request = pb.Command(diagnostic=pb.Diagnostic(submission_id=key, input_ref=input_ref))
             result = self._exchange(request, "result", DIAGNOSTIC).result
             if (
                 self.retiring

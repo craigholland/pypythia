@@ -1,4 +1,4 @@
-"""Stable imports for v1 providers."""
+"""Legacy host imports. Providers use the generated v1 contracts."""
 
 from .adapters.rpc import MAJOR, authenticate, channel, metadata, serve
 

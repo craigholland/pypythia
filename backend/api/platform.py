@@ -9,7 +9,8 @@ from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
 
 from ..adapters import ledger
-from ..adapters.rpc import MAJOR, authenticate
+from ..adapters.provider import Session
+from ..adapters.rpc import MAJOR, authenticate, require_metadata
 from ..domain.diagnostic import Diagnostic
 from ..research_engine.engine import Draining, Engine
 
@@ -21,6 +22,7 @@ class Platform(api.PlatformServicer):
     def health(self):
         cpu, gpu = self.engine.worker_pids()
         ready = ledger.ready()
+        features = self.engine.provider.features
         return pb.Health(
             launch=os.environ["PYPYTHIA_LAUNCH"],
             contract_major=MAJOR,
@@ -30,9 +32,9 @@ class Platform(api.PlatformServicer):
             gpu_pid=gpu[0] if gpu else 0,
             gpu_configured="gpu" in self.engine.pool.commands,
             provider_enabled=self.engine.enabled,
-            provider_ready=bool(self.engine.provider.features),
+            provider_ready=bool(features),
             provider_status=self.engine.provider.reason,
-            features=["diagnostic", *self.engine.provider.features],
+            features=["diagnostic", *features],
             dataset=self.engine.dataset,
             database_ready=ready,
         )
@@ -43,11 +45,13 @@ class Platform(api.PlatformServicer):
 
     def check_launch(self, context):
         authenticate(context)
-        if (
-            dict(context.invocation_metadata()).get("x-pythia-launch")
-            != os.environ["PYPYTHIA_LAUNCH"]
-        ):
-            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Backend changed. Refresh status.")
+        require_metadata(
+            context,
+            "x-pythia-launch",
+            os.environ["PYPYTHIA_LAUNCH"].encode(),
+            grpc.StatusCode.FAILED_PRECONDITION,
+            "Backend changed. Refresh status.",
+        )
 
     def SetGpu(self, request, context):
         self.check_launch(context)
@@ -62,14 +66,51 @@ class Platform(api.PlatformServicer):
     def SubmitDiagnostic(self, request, context):
         self.check_launch(context)
         task = Diagnostic(request.submission_id, request.dataset, request.executor)
-        try:
-            rows, checksum, pid = self.engine.submit(task)
-        except ValueError as exc:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
-        except RuntimeError as exc:
-            context.abort(grpc.StatusCode.UNAVAILABLE, str(exc))
-        except psycopg.Error:
-            context.abort(
-                grpc.StatusCode.UNAVAILABLE, "Database unavailable. Retry with the same ID."
-            )
-        return pb.Receipt(submission_id=task.key, row_count=rows, checksum=checksum, worker_pid=pid)
+        return submit(self.engine, task, context)
+
+
+class Gateway(api.ProviderGatewayServicer):
+    """Only the negotiated provider may call this service."""
+
+    def __init__(self, engine: Engine):
+        self.engine = engine
+
+    def SubmitDiagnostic(self, request, context):
+        session = self.engine.provider.active
+        if session is None:
+            return context.abort(grpc.StatusCode.UNAUTHENTICATED, "No active provider")
+        require_metadata(
+            context, "authorization", session.token.encode(), grpc.StatusCode.UNAUTHENTICATED
+        )
+        require_metadata(
+            context, "x-pythia-launch", session.launch.encode(), grpc.StatusCode.FAILED_PRECONDITION
+        )
+        require_metadata(
+            context,
+            "x-pythia-instance",
+            session.instance.encode(),
+            grpc.StatusCode.FAILED_PRECONDITION,
+        )
+        task = Diagnostic(
+            request.submission_id, request.dataset, request.worker_type, request.input_ref
+        )
+        return submit(self.engine, task, context, session)
+
+
+def submit(engine: Engine, task: Diagnostic, context, session: Session | None = None):
+    try:
+        rows, checksum, pid = engine.submit(task, session)
+    except ValueError as exc:
+        context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+    except PermissionError as exc:
+        context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
+    except RuntimeError as exc:
+        context.abort(grpc.StatusCode.UNAVAILABLE, str(exc))
+    except psycopg.errors.UndefinedColumn:
+        context.abort(
+            grpc.StatusCode.FAILED_PRECONDITION,
+            "Stop the backend and run backend.database upgrade.",
+        )
+    except psycopg.Error:
+        context.abort(grpc.StatusCode.UNAVAILABLE, "Database unavailable. Retry with the same ID.")
+    return pb.Receipt(submission_id=task.key, row_count=rows, checksum=checksum, worker_pid=pid)

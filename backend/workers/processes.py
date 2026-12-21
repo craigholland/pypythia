@@ -1,46 +1,17 @@
 """Windows process boundary. The host serializes worker requests and replacements."""
 
 import os
-import secrets
-import subprocess as sp
 import time
 from collections import deque
 from pathlib import Path
 
-import grpc
 import psutil
+import pywintypes
 
-from pythia_api.v1 import platform_pb2 as pb
-from pythia_api.v1 import platform_pb2_grpc as api
-
-from ..adapters.rpc import MAJOR, channel, metadata
-from ..adapters.runtime import HERE, event, read
+from ..adapters.provider import Session, bootstrap, negotiate, validate
+from ..adapters.runtime import event
 from .channel import Worker
-from .launch import registry
-
-
-def provider_environment(root: str, instance: str):
-    return os.environ | {
-        "PYTHONPATH": str(Path(root).resolve(strict=True)),
-        "PYPYTHIA_INSTANCE": instance,
-    }
-
-
-def end(proc):
-    if proc.poll() is None:
-        # A Windows virtual environment can launch a second Python process.
-        # End that child too, even when the backend stays up after a timeout.
-        try:
-            parent = psutil.Process(proc.pid)
-            for child in parent.children():
-                try:
-                    child.kill()
-                except psutil.NoSuchProcess:
-                    pass
-        except psutil.NoSuchProcess:
-            pass
-        proc.terminate()
-    proc.wait(timeout=4)
+from .launch import Child, registry
 
 
 class Pool:
@@ -80,14 +51,14 @@ class Pool:
             if not worker.healthy():
                 self.replace(worker)
 
-    def compute(self, executor: str, key: str):
+    def compute(self, executor: str, key: str, input_ref: bytes = b""):
         workers = [w for w in self.of_kind(executor) if w.available]
         if not workers:
             raise RuntimeError(f"{executor} is unavailable")
         worker = workers[self.next_cpu % len(workers)]
         if executor == "cpu":
             self.next_cpu += 1
-        return worker.check(key)
+        return worker.check(key, input_ref)
 
     def close(self):
         for worker in self.workers.copy():
@@ -99,50 +70,68 @@ class Provider:
 
     STABLE_SECONDS = 60
 
-    def __init__(self):
-        self.proc = None
-        self.features: list[str] = []
+    def __init__(self, dataset: str, commands: dict, memory_mib: int):
+        self.dataset = dataset
+        self.configured = {"extension", "extension-gpu"}.intersection(commands)
+        self.memory_mib = memory_mib
+        self.child: Child | None = None
+        self.session: Session | None = None
         self.reason = "disabled"
         self.attempts = 0
         self.next_retry = 0.0
         self.ready_since: float | None = None
 
+    @property
+    def proc(self):
+        child = self.child
+        return child.proc if child else None
+
+    @property
+    def active(self) -> Session | None:
+        # The callback can arrive between process death and the next poll.
+        session = self.session
+        proc = self.proc
+        if session and proc and proc.poll() is None and session is self.session:
+            return session
+        return None
+
+    @property
+    def features(self) -> tuple[str, ...]:
+        current = self.active
+        return current.features if current else ()
+
     def start(self):
-        exe = os.environ.get("PYPYTHIA_PROVIDER_PYTHON", "")
-        root = os.getenv("PYPYTHIA_PROVIDER_ROOT")
-        if not Path(exe).is_file() or not root or not Path(root).is_dir():
+        exe = Path(os.getenv("PYPYTHIA_PROVIDER_PYTHON", ""))
+        root = Path(os.getenv("PYPYTHIA_PROVIDER_ROOT", ""))
+        if (
+            not exe.is_absolute()
+            or not exe.is_file()
+            or exe.suffix.lower() != ".exe"
+            or not root.is_absolute()
+            or not root.is_dir()
+        ):
             raise ValueError(
                 "Provider required. Set PYPYTHIA_PROVIDER_ROOT and PYPYTHIA_PROVIDER_PYTHON."
             )
-        instance = secrets.token_hex(12)
-        self.proc = sp.Popen(
-            [exe, "-B", "-m", "pythia_core.provider"],
-            cwd=HERE.parent,
-            stdin=sp.DEVNULL,
-            env=provider_environment(root, instance),
-        )
-        with channel(read("settings.json")["extport"]) as conn:
-            stub = api.ProviderStub(conn)
-            try:
-                cap = stub.GetCapabilities(
-                    pb.Empty(), metadata=metadata("provider.token"), timeout=4, wait_for_ready=True
-                )
-            except grpc.RpcError as exc:
-                self.close()
-                raise ValueError(
-                    "Provider unavailable. Check installation and backend.log."
-                ) from exc
-        if (
-            cap.instance != instance
-            or cap.contract_major != MAJOR
-            or "extension" not in cap.features
-        ):
+        data = bootstrap(self.dataset)
+        try:
+            self.child = Child(
+                [str(exe), "-B", "-E", "-s", "-m", "pythia_core.provider"], provider_root=root
+            )
+            cap = negotiate(self.child.proc.stdin, data)
+            session = validate(data, cap, self.configured, self.memory_mib)
+            if self.child.proc.poll() is not None:
+                raise ValueError("Provider exited during negotiation")
+            self.session = session
+            self.reason = "ready"
+            self.ready_since = time.monotonic()
+            event("provider_ready", child=self.child.proc.pid)
+        except (OSError, psutil.Error, pywintypes.error) as exc:
             self.close()
-            raise ValueError("Incompatible provider version, instance or capabilities")
-        self.features = list(cap.features)
-        self.reason = "ready"
-        self.ready_since = time.monotonic()
-        event("provider_ready", child=self.proc.pid)
+            raise ValueError("Provider unavailable. Check installation and containment.") from exc
+        except Exception:
+            self.close()
+            raise
 
     def poll(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -154,10 +143,8 @@ class Provider:
                 self.ready_since = None
             return
         if self.proc is not None:
-            self.ready_since = None
-            self.features = []
+            self.close()
             self.reason = "disconnected"
-            self.proc = None
             self.next_retry = time.monotonic() + 1
             event("provider_lost")
             return
@@ -175,8 +162,9 @@ class Provider:
             event("provider_retry_failed", attempt=self.attempts)
 
     def close(self):
+        self.session = None
         self.ready_since = None
-        if self.proc:
-            end(self.proc)
-            self.proc = None
-        self.features = []
+        if self.child:
+            self.child.terminate()
+            self.child.close_pipes()
+            self.child = None

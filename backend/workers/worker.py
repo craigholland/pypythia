@@ -73,7 +73,9 @@ def serve(kind: str):
                 reply.shutdown.SetInParent()
                 send(sys.stdout.buffer, reply)
                 return
-            case "diagnostic" if command.diagnostic.submission_id:
+            case "diagnostic" if (
+                command.diagnostic.submission_id and not command.diagnostic.input_ref
+            ):
                 done = threading.Event()
                 beat = threading.Thread(target=pulse, args=(done, identity))
                 beat.start()

@@ -30,7 +30,8 @@ def main():
     assert importlib.util.find_spec("backend") is None
     init = command()
     binding = init.identity
-    assert binding.major == 1 and binding.worker_type == "extension"
+    expected = "extension-gpu" if sys.argv[2:] == ["gpu"] else "extension"
+    assert binding.major == 1 and binding.worker_type == expected
     path = Path(init.initialize.read_path)
     data = path.read_bytes()
     assert hashlib.sha256(data).hexdigest() == binding.dataset
@@ -45,7 +46,11 @@ def main():
         dependency=synthetic_checksum.__file__,
     )
     Path(sys.argv[1]).write_text(json.dumps(proof))
-    respond(pb.Reply(identity=binding, pid=pid, ready=pb.Ready(capabilities=["diagnostic"])))
+    respond(
+        pb.Reply(
+            identity=binding, pid=pid, ready=pb.Ready(capabilities=["diagnostic", "input-ref"])
+        )
+    )
     while True:
         request = command()
         binding.exchange = request.identity.exchange
@@ -55,11 +60,14 @@ def main():
             case "heartbeat":
                 reply.heartbeat.SetInParent()
             case "diagnostic":
+                ref = request.diagnostic.input_ref
+                with Path(sys.argv[1]).with_suffix(".dispatch").open("a") as log:
+                    print(request.diagnostic.submission_id, ref.hex(), file=log)
                 reply.result.CopyFrom(
                     pb.Result(
                         submission_id=request.diagnostic.submission_id,
                         row_count=len(values),
-                        checksum=synthetic_checksum.total(values),
+                        checksum=synthetic_checksum.total(values) + len(ref),
                     )
                 )
             case "shutdown":

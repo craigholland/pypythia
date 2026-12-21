@@ -14,16 +14,26 @@ def metadata(scope: str = "token"):
     return (("authorization", credential(scope).read_text()),)
 
 
+def require_metadata(
+    context, key: str, expected: bytes, code, reason="Invalid call credentials or identity"
+):
+    values = [value for name, value in context.invocation_metadata() if name == key]
+    if len(values) != 1 or not expected or not secrets.compare_digest(values[0].encode(), expected):
+        context.abort(code, reason)
+
+
 def authenticate(context, scope: str = "token"):
-    supplied = dict(context.invocation_metadata()).get("authorization", "")
-    if not secrets.compare_digest(supplied.encode(), credential(scope).read_bytes()):
-        context.abort(grpc.StatusCode.UNAUTHENTICATED, "Invalid token")
+    require_metadata(
+        context, "authorization", credential(scope).read_bytes(), grpc.StatusCode.UNAUTHENTICATED
+    )
 
 
-def channel(port: int):
+def channel(port: int, certificate: bytes | None = None):
     return grpc.secure_channel(
         f"127.0.0.1:{port}",
-        grpc.ssl_channel_credentials(credential("tls.pem").read_bytes()),
+        grpc.ssl_channel_credentials(
+            certificate if certificate is not None else credential("tls.pem").read_bytes()
+        ),
         options=(("grpc.enable_retries", 0),),
     )
 

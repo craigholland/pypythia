@@ -23,7 +23,7 @@ def test_v1_wire_contract():
         "Identity": "major:13 instance:9 exchange:9 worker_type:9 dataset:9",
         "Initialize": "read_path:9",
         "Ready": "capabilities:9*",
-        "Diagnostic": "submission_id:9",
+        "Diagnostic": "submission_id:9 input_ref:12",
         "Result": "submission_id:9 row_count:4 checksum:4",
         "Command": "identity:Identity initialize:Initialize diagnostic:Diagnostic heartbeat:Heartbeat shutdown:Shutdown",
         "Reply": "identity:Identity pid:13 ready:Ready result:Result heartbeat:Heartbeat shutdown:Shutdown",
@@ -113,7 +113,7 @@ def test_only_registered_commands(pool, bad):
         Diagnostic(str(uuid4()), pool.version, sys.executable).validate()
 
 
-@pytest.mark.parametrize("mode", ["type", "version", "pid", "capability"])
+@pytest.mark.parametrize("mode", ["type", "version", "pid", "capability", "legacy"])
 def test_bad_handshake(pool, mode):
     with pytest.raises(ValueError, match="startup failed"):
         start(pool, mode)

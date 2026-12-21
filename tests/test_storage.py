@@ -89,7 +89,6 @@ def test_only_owner_and_system_can_access_credentials(home):
         "tls.key",
         "tls.pem",
         "token",
-        "provider.token",
         "admin.password",
         "db.password",
     }

@@ -44,9 +44,9 @@ requires the provider to advertise the requested type. The CPU path never
 requires CUDA. A failed handshake rejects startup or the GPU toggle. Inspect
 `backend.log` and the worker start and loss events in the backend JSONL log.
 
-An older in-process checksum module alone is insufficient. Keep the provider
-disabled until a compatible command is installed. Provider-initiated submission
-is a separate change.
+Keep the provider disabled until both a compatible service and worker
+are installed. See [provider launch and submission](providers.md) for the
+generated interfaces and credential scopes.
 
 ## Worker protocol v1
 
@@ -59,7 +59,7 @@ frame. Send logging to stderr only.
 
 Each command carries an `Identity`. Echo the entire identity in each response
 and include the actual worker PID, which can differ from a venv launcher's PID.
-The backend checks membership in that worker's own process tree. Major 1,
+The backend checks PID membership in that worker's nested Windows Job Object. Major 1,
 worker type, random process instance and dataset SHA-256 stay fixed. The
 backend issues a fresh random exchange ID for every command, even when
 retrying the same submission. Never send unsolicited frames.
@@ -70,6 +70,11 @@ retrying the same submission. Never send unsolicited frames.
 | `heartbeat` (idle probe after five seconds) | Echo `heartbeat`. | 3 seconds |
 | `diagnostic` | Echo the saved submission UUID in `result` with positive row count and nonnegative checksum, both fitting signed 64-bit storage. While computing, send a `heartbeat` on this exchange every second. | At most 3 seconds of silence and 10 seconds total |
 | `shutdown` | Echo `shutdown`, flush and exit. | 1 second for the reply, then 1 second to exit |
+
+Provider workers must also advertise `input-ref` in `ready`. A provider
+diagnostic carries 1–256 opaque bytes in `Diagnostic.input_ref`. The worker
+interprets them. CLI and desktop requests use an empty field. Built-in workers
+reject nonempty references. The existing field numbers remain unchanged.
 
 Reject an incompatible major or invalid command by exiting. The host treats
 EOF, malformed frames, identity mismatches, unexpected outcomes and missing

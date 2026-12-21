@@ -37,7 +37,7 @@ def protect(root: Path):
     )
 
 
-def credentials():
+def tls_identity() -> tuple[bytes, bytes]:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives import serialization as ser
@@ -61,11 +61,17 @@ def credentials():
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
-    credential("tls.key").write_bytes(
-        key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+    return (
+        key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()),
+        cert.public_bytes(ser.Encoding.PEM),
     )
-    credential("tls.pem").write_bytes(cert.public_bytes(ser.Encoding.PEM))
-    for file in ("token", "provider.token", "admin.password", "db.password"):
+
+
+def credentials():
+    key, cert = tls_identity()
+    credential("tls.key").write_bytes(key)
+    credential("tls.pem").write_bytes(cert)
+    for file in ("token", "admin.password", "db.password"):
         credential(file).write_text(secrets.token_hex(32))
 
 
@@ -177,6 +183,16 @@ def activate(storage: Storage, version: str):
     write("active.json", {"version": version})
 
 
+def upgrade():
+    """Preserve existing client receipts when upgrading the diagnostic ledger."""
+    from .runtime import connection
+
+    with connection() as db:
+        db.execute(
+            "ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS input_ref bytea NOT NULL DEFAULT ''"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -185,6 +201,7 @@ def main():
     init.add_argument("--datasets", type=Path)
     commands.add_parser("start")
     commands.add_parser("stop")
+    commands.add_parser("upgrade")
     commands.add_parser("publish").add_argument("--offset", type=int, required=True)
     commands.add_parser("activate").add_argument("version")
     args = parser.parse_args()
@@ -193,6 +210,9 @@ def main():
             provision(Storage.new(args.postgresql, args.datasets))
         elif args.action in {"start", "stop"}:
             pgctl(args.action)
+        elif args.action == "upgrade":
+            upgrade()
+            print("Diagnostic ledger is up to date.")
         else:
             storage = Storage.configured(read("settings.json"))
             if args.action == "publish":
