@@ -149,6 +149,16 @@ class Worker:
 
     def healthy(self) -> bool:
         """Probe an idle child when due. A busy exchange enforces its own deadlines."""
+        # A process observation sends no frame. Reserving the pipe during poll()
+        # would reject a concurrent assignment even with a fresh, idle worker.
+        if self.owner.locked():
+            return True
+        if not self.retiring and time.monotonic() < self.next_ping:
+            try:
+                if self.child.proc.poll() is None:
+                    return True
+            except FAILURES:
+                pass  # Confirm a suspected loss under exclusive ownership.
         if not self.owner.acquire(blocking=False):
             return True  # An assignment has its own heartbeat and hard deadline.
         try:
