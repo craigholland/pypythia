@@ -91,7 +91,9 @@ def check_replay(runtime, label, saved, worker_pid, original, second):
         current = cli("restart")
         assert current["launch"] != original["launch"]
         assert current["dataset"] == webview()["dataset"] == second
-        assert cli("diagnose", label) == dict(
+        receipt = cli("receipt", label)
+        assert receipt == cli("diagnose", label)
+        assert receipt == dict(
             submission_id=key, worker_pid=worker_pid, row_count=65536, checksum=2147450880
         )
         wrong = sp.run([BIN, "diagnose", label, "gpu"], capture_output=True, timeout=10)

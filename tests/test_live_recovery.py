@@ -59,7 +59,8 @@ def exercise(stub, headers, start, proof):
         worker.kill()
         worker.wait(4)
 
-    start_pid = pid = cli("diagnose", "original", "extension")["worker_pid"]
+    original = cli("diagnose", "original", "extension")
+    start_pid = pid = original["worker_pid"]
     # Hold a real replacement before its ready frame. Exercise both RPC paths.
     hold = proof.with_suffix(".hold")
     hold.touch()
@@ -91,6 +92,7 @@ def exercise(stub, headers, start, proof):
     assert failure.value.code() == grpc.StatusCode.UNAVAILABLE
     assert "extension" in failure.value.details() and "Retry in" in failure.value.details()
     assert diagnostic("cpu").checksum == 2147450880
+    assert cli("receipt", "original") == original
     assert cli("diagnose", "original", "extension")["worker_pid"] == start_pid
 
     # Real elapsed time, with no test-only override in the running backend.

@@ -125,12 +125,16 @@ def test_round_trip(tmp_path, monkeypatch):
         assert Path(provider.cwd()) == root and current["backend_pid"] in [
             p.pid for p in provider.parents()
         ]
+        named = cli("diagnose", "before-loss", "extension")
+        before_loss = trace.read_bytes()
         (root / "incompatible").touch()
         provider.kill()
         provider.wait(5)
         wait_until(lambda: not cli("status")["provider_ready"])
         assert cli("diagnose", "unrelated")["checksum"] == 2147516416
         wait_until(lambda: "Incompatible" in cli("status")["provider_status"])
+        assert cli("receipt", "before-loss") == named
+        assert trace.read_bytes() == before_loss
         assert cli("status")["backend_pid"] == current["backend_pid"]
         assert cli("diagnose", "still-available")["checksum"] == 2147516416
         cli("stop")
