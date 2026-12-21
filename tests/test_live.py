@@ -208,6 +208,24 @@ def test_lost_reply(live):
         ).fetchone() == (1,)
 
 
+def wait_for_cpu_replacement(original, lost_pid):
+    # Health remains available between removal and replacement readiness.
+    def probe():
+        current = cli("status")
+        pids = current["cpu_pids"]
+        if (
+            current["state"] == "running"
+            and len(pids) == len(original["cpu_pids"])
+            and lost_pid not in pids
+            and set(pids).difference(original["cpu_pids"])
+        ):
+            return current
+
+    fresh = wait_until(probe)
+    assert fresh["backend_pid"] == original["backend_pid"]
+    return fresh
+
+
 def test_recovery(live):
     original = cli("start")
     supervisor = original["supervisor_pid"]
@@ -219,20 +237,16 @@ def test_recovery(live):
         proc.kill()
         proc.wait(5)
 
-    def replacement(field, old):
-        def probe():
-            current = cli("status")
-            if current["state"] == "running" and current[field] != old:
-                return current
-            return None
-
-        return wait_until(probe)
-
     interrupt(original["cpu_pids"][0])
-    second = replacement("cpu_pids", original["cpu_pids"])
-    assert second["backend_pid"] == original["backend_pid"]
+    second = wait_for_cpu_replacement(original, original["cpu_pids"][0])
     interrupt(second["backend_pid"])
-    third = replacement("backend_pid", second["backend_pid"])
+
+    def replacement():
+        current = cli("status")
+        if current["state"] == "running" and current["backend_pid"] != second["backend_pid"]:
+            return current
+
+    third = wait_until(replacement)
     assert third["supervisor_pid"] == supervisor
     assert not psutil.pid_exists(second["cpu_pids"][0])
     assert cli("restart")["backend_pid"] != third["backend_pid"]

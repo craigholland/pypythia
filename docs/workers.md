@@ -101,6 +101,9 @@ future research-engine work. Neither has a v1 command.
   GPU release and shutdown remove workers from selection before draining an
   active exchange. A failed pipe is never reused. The shared recovery budget
   remains in effect.
+- Health reports the currently registered worker PIDs. During replacement a
+  running backend can briefly report fewer workers, including zero. Wait for
+  a new PID and the expected count before relying on restored capacity.
 - Every worker inherits the backend's memory-limited Windows Job Object.
   Before resuming the suspended executable, the backend also puts it in a
   nested kill-on-close job. That lets the host retire a single launcher and
