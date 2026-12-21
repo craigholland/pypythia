@@ -38,6 +38,13 @@ def read(name):
     return json.loads((HOME / name).read_text(encoding="utf8"))
 
 
+def job_memory_limit_bytes(settings: dict) -> int:
+    gib = settings.get("job_memory_limit_gib", 4)
+    if type(gib) is not int or not 1 <= gib <= 1024:
+        raise ValueError("job_memory_limit_gib must be a JSON integer from 1 to 1024")
+    return gib * 1024**3
+
+
 def event(name, /, **data):
     record = dict(at=time.time(), pid=os.getpid(), event=name, **data)
     with (HOME / f"{os.getpid()}.jsonl").open("a", encoding="utf8") as f:

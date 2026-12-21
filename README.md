@@ -88,6 +88,20 @@ runtime directory confidential. RPC uses loopback TLS with separate bearer token
 Any process with your Windows identity is within the trust boundary. The development
 certificate lasts 14 days. Use a fresh disposable runtime after expiry.
 
+### Backend memory
+
+With the backend stopped, edit `settings.json` in `PYPYTHIA_HOME`. The optional
+`job_memory_limit_gib` setting accepts a JSON integer from 1 through 1024.
+Omitting it keeps the 4 GiB default. For example, add `"job_memory_limit_gib": 6`
+for 6 GiB. At startup, check `backend.log` for the limit Windows reports in
+bytes alongside the backend PID and launch ID.
+
+The Windows Job Object caps total committed host memory across the backend and
+all children in the job. Allow room for each CPU worker as you increase
+`workers` and for the host memory of any GPU worker. GPU device memory is
+separate. PostgreSQL and the detached supervisor run outside the job.
+Per-workload limits are outside the scope of this build.
+
 ### Recovery and compatibility
 
 The supervisor allows four unexpected failures. It waits 0.4, 0.8 and 1.6 seconds

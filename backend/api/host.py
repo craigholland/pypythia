@@ -11,8 +11,7 @@ from ..research_engine.engine import Engine
 from .platform import Platform
 
 
-def run(engine: Engine):
-    cfg = read("settings.json")
+def run(engine: Engine, cfg: dict):
     engine.start(cfg["workers"])
     server = serve(Platform(engine), api.add_PlatformServicer_to_server, cfg["port"])
     launch = os.environ["PYPYTHIA_LAUNCH"]

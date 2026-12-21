@@ -243,6 +243,43 @@ def test_recovery(live):
     assert cli("status")["state"] == "stopped"
 
 
+@pytest.mark.parametrize(("settings", "gib"), [({}, 4), ({"job_memory_limit_gib": 6}, 6)])
+def test_job_memory_limit(live, settings, gib):
+    import win32job
+
+    if cli("status")["state"] == "running":
+        cli("stop")
+    path = live / "settings.json"
+    original = path.read_bytes()
+    config = json.loads(original)
+    config.pop("job_memory_limit_gib", None)
+    try:
+        path.write_text(json.dumps(config | settings))
+        running = cli("start")
+        pid = running["backend_pid"]
+        job = win32job.OpenJobObject(win32job.JOB_OBJECT_QUERY, False, f"Local\\PyPythia-{pid}")
+        try:
+            info = win32job.QueryInformationJobObject(
+                job, win32job.JobObjectExtendedLimitInformation
+            )
+        finally:
+            # Kill-on-close depends on the last handle. Release ours before stopping.
+            job.Close()
+        flags = info["BasicLimitInformation"]["LimitFlags"]
+        assert flags & win32job.JOB_OBJECT_LIMIT_JOB_MEMORY
+        assert flags & win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        limit = info["JobMemoryLimit"]
+        assert limit == gib * 1024**3
+        line = f"pid={pid} launch={running['launch']} job_memory_limit_bytes={limit}"
+        assert line.encode() in (live / "backend.log").read_bytes().splitlines()
+    finally:
+        path.write_bytes(original)
+        if cli("status")["state"] == "running":
+            assert cli("stop")["state"] == "stopped"
+    for owned_pid in (pid, running["supervisor_pid"], *running["cpu_pids"]):
+        wait_until(lambda owned_pid=owned_pid: not psutil.pid_exists(owned_pid))
+
+
 def test_gpu(live):
     if os.getenv("PYPYTHIA_TEST_GPU") != "1":
         pytest.skip("optional GPU")

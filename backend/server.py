@@ -5,7 +5,7 @@ import sys
 import traceback
 
 from .adapters.native import contain, take_lock
-from .adapters.runtime import HOME, read, write
+from .adapters.runtime import HOME, job_memory_limit_bytes, read, write
 from .api.host import run
 from .research_engine.engine import Engine
 
@@ -18,13 +18,18 @@ def main():
     current = read("state.json")
     if current["state"] != "starting" or current["launch"] != os.environ["PYPYTHIA_LAUNCH"]:
         return
-    contain()
+    settings = read("settings.json")
+    applied = contain(job_memory_limit_bytes(settings))
+    print(
+        f"pid={os.getpid()} launch={current['launch']} job_memory_limit_bytes={applied}",
+        flush=True,
+    )
     flag = os.getenv("ENABLE_PYTHIA_CORE", "false").lower()
     if flag not in ("true", "false"):
         raise ValueError("ENABLE_PYTHIA_CORE must be true or false")
     engine = Engine((HOME / "dataset").read_text(), flag == "true")
     try:
-        run(engine)
+        run(engine, settings)
     finally:
         engine.close()
 
