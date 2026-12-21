@@ -21,12 +21,32 @@ private checkout, account, package, credential or external coordination service.
   implements within its boundaries. Include tests and update the relevant runbook
   or contract in the same change. Report evidence, limitations and remaining work
   on the PR. Never infer approval for a scope change.
-- Start a topic branch at current `development`. Target `development`, cite the
+- For routine work, branch from and target the tip of `development`. Cite the
   issue and list reproducible checks. The Lead independently reviews assigned
   work against the diff and criteria, reproduces critical checks and distinguishes
   required corrections from suggestions. Recheck fixes at the new commit. Seek
   independent review of Lead-authored work. Record the recommendation for the
-  Owner. Only authorized releases promote `development` to `main` and tag there.
+  Owner.
+
+## Releases and hotfixes
+
+The Product Owner authorizes releases and hotfixes and retains authority to
+merge and tag unless the Owner explicitly delegates those actions.
+
+- **Release.** Merge `development` into `main` through a reviewed PR. Create an
+  annotated `X.Y.Z` tag on the resulting commit on `main`. If the release adds
+  only the merge commit, do not merge `main` back into `development`.
+- **Hotfix.** Create `hotfix/<next-patch-version>` from the affected release
+  commit on `main`. Merge the fix into `main` through a reviewed PR and place
+  a new annotated `X.Y.Z` patch tag on the resulting commit. Then bring the
+  fix into `development` through a separate reviewed PR.
+
+Consumers pin a release by recording the full 40-character commit SHA that
+the annotated tag resolves to. Never use the tag name, tag object ID or tree
+ID as the pin. Different commits can have identical trees.
+
+For `0.1.0`, the read-only command `git rev-parse '0.1.0^{commit}'` returns
+`d2cffdb716b1b1d032807e49e0d5adf2305f5025`.
 
 ## Implementation boundaries
 
