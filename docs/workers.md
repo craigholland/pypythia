@@ -88,12 +88,22 @@ future research-engine work. Neither has a v1 command.
   thread touches the pipes. Probes skip busy workers.
 - Release on a matching result. On failure, mark the worker retiring before
   releasing the lock. An interrupted submission returns an error and the
-  client can retry its saved request. The existing ledger still checks for
-  a committed receipt before dispatch.
+  client can retry its saved request. The host looks up the committed receipt
+  before validating the active dataset for new work. It closes that connection
+  before dispatch. Computation and duplicate waits hold no host lock.
+- Matching retries share a pending result until commit or failure. Each caller
+  can time out independently. A different ID gets `UNAVAILABLE` if no worker
+  of the required type can be reserved. The host never queues that request.
+  A short final transaction inserts one receipt or compares all immutable
+  inputs with the existing row and returns that row on an exact match.
 - Reconciliation removes the retiring worker, ends its subtree and closes
   its pipes before creating a replacement with a new instance and new pipes.
-  A retired worker cannot be reserved. The current shared recovery budget
-  and host transaction and locking rules remain in effect.
+  GPU release and shutdown remove workers from selection before draining an
+  active exchange. A failed pipe is never reused. The shared recovery budget
+  remains in effect.
+- Health reports the currently registered worker PIDs. During replacement a
+  running backend can briefly report fewer workers, including zero. Wait for
+  a new PID and the expected count before relying on restored capacity.
 - Every worker inherits the backend's memory-limited Windows Job Object.
   Before resuming the suspended executable, the backend also puts it in a
   nested kill-on-close job. That lets the host retire a single launcher and

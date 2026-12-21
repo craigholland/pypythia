@@ -1,6 +1,7 @@
-"""Windows process boundary. The host serializes worker requests and replacements."""
+"""Windows process boundary. Each worker reserves its own pipe."""
 
 import os
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -10,7 +11,7 @@ import pywintypes
 
 from ..adapters.provider import Session, bootstrap, negotiate, validate
 from ..adapters.runtime import event
-from .channel import Worker
+from .channel import Unavailable, Worker
 from .launch import Child, registry
 
 
@@ -20,20 +21,35 @@ class Pool:
         self.version = version
         self.location = location
         self.workers: list[Worker] = []
+        self.lock = threading.Lock()
         self.losses: deque[float] = deque()
         self.next_cpu = 0
 
-    def add(self, kind: str):
-        if kind not in self.commands:
+    def add(self, *kinds: str):
+        if any(kind not in self.commands for kind in kinds):
             raise ValueError("Unregistered worker type")
-        self.workers.append(Worker(kind, self.commands[kind], self.version, self.location))
+        ready = []
+        try:
+            for kind in kinds:
+                ready.append(Worker(kind, self.commands[kind], self.version, self.location))
+        except Exception:
+            for worker in ready:
+                worker.close()
+            raise
+        with self.lock:
+            self.workers.extend(ready)
 
-    def remove(self, worker: Worker):
-        self.workers.remove(worker)
-        worker.close()
+    def remove(self, *workers: Worker):
+        with self.lock:
+            for worker in workers:
+                worker.closing = True
+                self.workers.remove(worker)
+        for worker in workers:
+            worker.close()
 
     def of_kind(self, kind: str):
-        return [w for w in self.workers if w.kind == kind and not w.retiring]
+        with self.lock:
+            return [w for w in self.workers if w.kind == kind and not w.retiring]
 
     def replace(self, worker):
         self.remove(worker)
@@ -52,17 +68,23 @@ class Pool:
                 self.replace(worker)
 
     def compute(self, executor: str, key: str, input_ref: bytes = b""):
-        workers = [w for w in self.of_kind(executor) if w.available]
-        if not workers:
-            raise RuntimeError(f"{executor} is unavailable")
-        worker = workers[self.next_cpu % len(workers)]
-        if executor == "cpu":
-            self.next_cpu += 1
-        return worker.check(key, input_ref)
+        workers = self.of_kind(executor)
+        if executor == "cpu" and workers:
+            with self.lock:
+                start = self.next_cpu % len(workers)
+                self.next_cpu += 1
+            workers = workers[start:] + workers[:start]
+        # A snapshot is only a hint. The pipe owner decides whether we can
+        # reserve it. Never try another worker once an exchange has started.
+        for worker in workers:
+            try:
+                return worker.check(key, input_ref)
+            except Unavailable:
+                continue
+        raise RuntimeError(f"{executor} is unavailable")
 
     def close(self):
-        for worker in self.workers.copy():
-            self.remove(worker)
+        self.remove(*self.workers)
 
 
 class Provider:

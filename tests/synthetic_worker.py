@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -63,6 +64,9 @@ def main():
                 ref = request.diagnostic.input_ref
                 with Path(sys.argv[1]).with_suffix(".dispatch").open("a") as log:
                     print(request.diagnostic.submission_id, ref.hex(), file=log)
+                while Path(sys.argv[1]).with_suffix(".pause").exists():
+                    respond(pb.Reply(identity=binding, pid=pid, heartbeat=pb.Heartbeat()))
+                    time.sleep(0.05)
                 reply.result.CopyFrom(
                     pb.Result(
                         submission_id=request.diagnostic.submission_id,

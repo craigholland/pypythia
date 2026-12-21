@@ -73,6 +73,12 @@ original UUID, version and executor. An exact committed match returns the saved
 receipt even if another version is active. Changed inputs are rejected. A request
 without a receipt requires its original version to be active.
 
+Simultaneous calls with the same UUID and inputs share one result. Each caller
+has its own deadline. A different submission that needs a busy worker type
+gets `UNAVAILABLE` when all workers of that type are occupied. Nothing is
+queued. Retry with the same saved name when a worker is free. You can still
+check health during computation.
+
 The first desktop launch can start the backend. Closing the window leaves supervision
 active in the signed-in, awake session. `status` only reads state. `restart` replaces
 the backend. An explicit `stop` persists across desktop launches. PostgreSQL has

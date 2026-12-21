@@ -10,7 +10,7 @@ import uuid
 import grpc
 import psutil
 import pytest
-from test_live import BIN, cleanup, cli, lose_reply, wait_until, webview
+from test_live import BIN, cleanup, cli, lose_reply, wait_for_cpu_replacement, webview
 
 from backend.market_data import fixture
 
@@ -133,8 +133,7 @@ def test_retry_across_activation(tmp_path, monkeypatch):
         assert original["backend_pid"] in [p.pid for p in worker.parents()]
         worker.kill()
         worker.wait(5)
-        wait_until(lambda: worker_pid not in cli("status")["cpu_pids"])
-        assert cli("status")["dataset"] == first
+        assert wait_for_cpu_replacement(original, worker_pid)["dataset"] == first
         assert cli("diagnose", "replacement")["checksum"] == 2147450880
         check_replay(runtime, label, saved, worker_pid, original, second)
         cli("stop")

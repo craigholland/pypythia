@@ -1,6 +1,9 @@
 import json
 import stat
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,6 +40,45 @@ def test_committed_receipt_skips_dispatch_and_inactive_check(tmp_path, monkeypat
     with pytest.raises(ValueError, match="version mismatch"):
         ledger.submit(request, "b" * 64, compute)
     compute.assert_not_called()
+
+
+def test_interrupted_owner_wakes_retry_and_releases_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYPYTHIA_RUNTIME", str(tmp_path))
+    from backend.research_engine import engine
+
+    task = Diagnostic(str(uuid.uuid4()), "a" * 64, "extension", b"input")
+    service = engine.Engine(task.dataset, tmp_path, False, None, 4096)
+    session = MagicMock(features=("extension",))
+    service.provider = MagicMock(active=session, features=session.features)
+    entered, joined = threading.Event(), threading.Event()
+
+    def fail(*args):
+        entered.set()
+        assert joined.wait(3)
+        raise RuntimeError("interrupted")
+
+    def remaining():
+        joined.set()
+        return 3
+
+    monkeypatch.setattr(engine.ledger, "lookup", lambda request: None)
+    commit = MagicMock(return_value=(1, 2, 3))
+    monkeypatch.setattr(engine.ledger, "commit", commit)
+    service.pool.compute = MagicMock(side_effect=fail)
+    with ThreadPoolExecutor(2) as threads:
+        original = threads.submit(service.submit, task, session)
+        assert entered.wait(3)
+        with pytest.raises(ValueError, match="another request"):
+            service.submit(replace(task, input_ref=b"changed"), session)
+        other = threads.submit(service.submit, task, session, time_left=remaining)
+        for call in (original, other):
+            with pytest.raises(RuntimeError, match="interrupted"):
+                call.result(timeout=4)
+    service.pool.compute.assert_called_once()
+    commit.assert_not_called()
+    service.pool.compute = MagicMock(return_value=(1, 2, 3))
+    assert service.submit(task, session) == (1, 2, 3)
+    commit.assert_called_once_with(task, (1, 2, 3))
 
 
 def test_file_identity(tmp_path):

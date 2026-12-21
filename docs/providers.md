@@ -81,6 +81,11 @@ be replayed after a dataset switch. New work requires the active dataset and
 an available worker. Client requests have no reference and cannot reuse a
 provider receipt.
 
+Concurrent identical submissions share the committed result. A different
+`input_ref`, worker type or dataset under the same UUID is a conflict, even
+during execution. A new UUID needing an occupied worker type receives
+`UNAVAILABLE` if none is free. Retry the saved request when capacity returns.
+
 ## Verify locally
 
 Run the [live checks](../README.md#live-tests-and-optional-acceleration).
