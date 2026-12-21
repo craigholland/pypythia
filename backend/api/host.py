@@ -3,21 +3,25 @@
 import os
 import time
 
+from backend.adapters.paths import control
+from backend.adapters.rpc import serve
+from backend.adapters.runtime import event, read, write
+from backend.api.platform import Gateway, Platform
+from backend.research_engine.engine import Engine
+from backend.workers.host import Host
 from pythia_api.v1 import platform_pb2_grpc as api
 
-from ..adapters.paths import control
-from ..adapters.rpc import serve
-from ..adapters.runtime import event, read, write
-from ..research_engine.engine import Engine
-from .platform import Gateway, Platform
 
-
-def run(engine: Engine, cfg: dict):
-    engine.start(cfg["workers"])
+def run(engine: Engine, host: Host, cfg: dict):
+    """Serve both authenticated surfaces and drain requests before executor teardown."""
+    host.start(cfg["workers"])
 
     def register(platform, server):
+        """Attach both services to the same TLS listener and launch."""
         api.add_PlatformServicer_to_server(platform, server)
-        api.add_ProviderGatewayServicer_to_server(Gateway(engine), server)
+        api.add_ProviderGatewayServicer_to_server(
+            Gateway(engine, lambda: host.provider.active), server
+        )
 
     server = serve(Platform(engine), register, cfg["port"])
     launch = os.environ["PYPYTHIA_LAUNCH"]
@@ -27,7 +31,7 @@ def run(engine: Engine, cfg: dict):
         while True:
             if control("intent.json").exists() and read("intent.json")["launch"] == launch:
                 break
-            engine.poll()
+            host.poll()
             time.sleep(0.1)
     finally:
         engine.draining = True

@@ -13,6 +13,7 @@ ROWS = 65536
 
 
 def verified_bytes(path: Path, version: str) -> bytes:
+    """Verify the digest and return those exact bytes to prevent a second path read."""
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != version:
         raise ValueError("Dataset integrity check failed")
@@ -20,6 +21,7 @@ def verified_bytes(path: Path, version: str) -> bytes:
 
 
 def load(path: Path, version: str):
+    """Decode the verified column in file order for a CPU or GPU worker."""
     import pyarrow.parquet as pq
 
     # Decode the bytes we verified, even if the path is replaced during startup.
@@ -32,6 +34,7 @@ def load(path: Path, version: str):
 
 
 def manifest(version: str) -> dict[str, str]:
+    """Derive the only permitted relative path from a canonical content digest."""
     if not isinstance(version, str) or not re.fullmatch("[0-9a-f]{64}", version):
         raise ValueError("Expected a SHA-256 dataset version")
     return {
@@ -42,6 +45,7 @@ def manifest(version: str) -> dict[str, str]:
 
 
 def resolve(root: Path, version: str) -> Path:
+    """Require the committed manifest, canonical locations and matching content."""
     expected = manifest(version)
     entry = root / "Manifests" / f"{version}.json"
     if json.loads(entry.read_text(encoding="utf8")) != expected:
@@ -54,6 +58,7 @@ def resolve(root: Path, version: str) -> Path:
 
 
 def publish(root: Path, offset: int = 0) -> str:
+    """Stage a synthetic range, verify it and expose the manifest last. Reject duplicates."""
     import polars as pl
 
     if not 0 <= offset <= 2**31 - 1:

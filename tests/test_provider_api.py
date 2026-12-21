@@ -8,6 +8,7 @@ import grpc
 import pytest
 from test_live_workers import install_provider
 
+from backend.domain.diagnostic import Receipt
 from pythia_api.v1 import launch_pb2
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
@@ -35,6 +36,7 @@ def test_versioned_contract():
         ("Provider", "GetCapabilities", pb.Empty, pb.Capabilities),
         ("ProviderGateway", "SubmitDiagnostic", pb.ProviderSubmission, pb.Receipt),
         ("Platform", "SubmitDiagnostic", pb.Submission, pb.Receipt),
+        ("Platform", "GetReceipt", pb.Submission, pb.Receipt),
     ]:
         service = pb.DESCRIPTOR.services_by_name[name]
         rpc = service.methods_by_name[method]
@@ -166,12 +168,12 @@ def test_scoped_credentials(deployment):
     data = captured[-1]
     assert data.instance != first.instance and data.launch == first.launch
     assert data.provider_certificate != data.backend_certificate
-    engine = Mock(provider=provider)
-    engine.submit.return_value = (1, 2, 3)
+    engine = Mock()
+    engine.submit.return_value = Receipt(1, 2, 3)
 
     def register(platform, server):
         api.add_PlatformServicer_to_server(platform, server)
-        api.add_ProviderGatewayServicer_to_server(Gateway(engine), server)
+        api.add_ProviderGatewayServicer_to_server(Gateway(engine, lambda: provider.active), server)
 
     server = serve(Platform(engine), register, data.backend_port)
     try:
@@ -192,10 +194,12 @@ def test_scoped_credentials(deployment):
                 denied(submit, request, metadata(data, token))
             for token in ("invalid", data.submission_token, data.capability_token):
                 denied(client.SetGpu, pb.GpuRequest(enabled=True), metadata(data, token))
+                denied(client.GetReceipt, pb.Submission(), metadata(data, token))
                 denied(client.SubmitDiagnostic, pb.Submission(), metadata(data, token))
             denied(capability, pb.Empty(), ())
             denied(submit, request, ())
             denied(client.SetGpu, pb.GpuRequest(), ())
+            engine.receipt.assert_not_called()
             engine.submit.assert_not_called()
             engine.set_gpu.assert_not_called()
             assert (

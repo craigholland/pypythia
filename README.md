@@ -68,6 +68,11 @@ binds the dataset and executor. To retry after a client failure, reuse that name
 and executor. Choose a new name for new work. The Rust client saves the UUID and
 request on NTFS before sending it. Both clients take the version for a new name
 from authenticated health. PostgreSQL commits the receipt before the reply.
+If commit acknowledgement is lost, retry with exactly the same saved inputs.
+The authenticated v1 `Platform.GetReceipt` call takes the original `Submission`
+and current launch header. It can return the committed receipt even when a
+worker is unavailable. A missing receipt returns `NOT_FOUND` without dispatch.
+Clients must never substitute submission when lookup is unsupported.
 After a restart, retrying a saved name uses the new launch identity with the
 original UUID, version and executor. An exact committed match returns the saved
 receipt even if another version is active. Changed inputs are rejected. A request
@@ -278,7 +283,8 @@ and tests need no external provider configuration.
 - `contracts/proto/` defines the v1 API. `backend/server.py` wires up one
   backend process. Within it, `backend/api/` authenticates gRPC calls and
   translates requests and responses. `backend/research_engine/` coordinates
-  diagnostic submissions, the worker pool and the optional provider.
+  diagnostic submissions, durable replay and status via injected capabilities.
+  `backend/workers/host.py` owns the pool and optional provider lifecycle.
 - `backend/market_data/` publishes and verifies the immutable synthetic fixture.
   `backend/domain/` defines diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.

@@ -34,13 +34,13 @@ def peer(mode="ok", path=None):
 def host(monkeypatch, tmp_path):
     monkeypatch.setenv("PYPYTHIA_RUNTIME", str(tmp_path))
     monkeypatch.setenv("PYPYTHIA_GPU_PYTHON", sys.executable)
-    from backend.research_engine.engine import Engine
     from backend.workers import processes
+    from backend.workers.host import Host
 
     (tmp_path / "Logs").mkdir()
     clock = SimpleNamespace(now=0)
     monkeypatch.setattr(processes, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    engine = Engine("a" * 64, tmp_path, True, {"extension": peer(), "extension-gpu": peer()}, 4096)
+    engine = Host("a" * 64, tmp_path, True, {"extension": peer(), "extension-gpu": peer()}, 4096)
     engine.pool.commands.update(cpu=peer(), gpu=peer())
     engine.provider.attempts = 2
     engine.provider.next_retry = 1000

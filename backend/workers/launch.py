@@ -11,10 +11,11 @@ import win32api
 import win32con
 import win32job
 
-from ..adapters.runtime import HERE
+from backend.adapters.runtime import HERE
 
 
 def registry(enabled: bool, configured: object) -> dict[str, list[str]]:
+    """Build fixed command vectors, rejecting missing or invalid extension executables."""
     commands = {"cpu": [sys.executable, "-B", "-m", "backend.worker", "cpu"]}
     gpu = Path(os.getenv("PYPYTHIA_GPU_PYTHON", ""))
     if gpu.is_absolute() and gpu.suffix.lower() == ".exe" and gpu.is_file():
@@ -40,7 +41,10 @@ def registry(enabled: bool, configured: object) -> dict[str, list[str]]:
 
 
 class Child:
+    """A Windows process and its private pipes, contained before the first instruction runs."""
+
     def __init__(self, argv: list[str], *, provider_root: Path | None = None):
+        """Filter the environment and start suspended so job assignment precedes execution."""
         # Inherit the host job. A nested job also lets us retire just this tree,
         # even if a venv launcher exits first. Assign before any user code runs.
         job = win32job.CreateJobObject(None, "")
@@ -84,6 +88,7 @@ class Child:
             raise
 
     def contains(self, pid: int) -> bool:
+        """Check that a claimed live PID belongs to this child job, including venv launchers."""
         if not 0 < pid <= 0x7FFFFFFF or self.proc.poll() is not None:
             return False
         process = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION, False, pid)
@@ -93,10 +98,12 @@ class Child:
             process.Close()
 
     def terminate(self):
+        """Close the kill-on-close job and wait up to four seconds for the launcher."""
         self.job.Close()
         self.proc.wait(timeout=4)
 
     def close_pipes(self):
+        """Release both pipe handles even after a failed stdin flush."""
         if self.proc.stdin:
             # Windows can reject a final flush after a failed write.
             with suppress(OSError):

@@ -48,6 +48,29 @@ ID as the pin. Different commits can have identical trees.
 For `0.1.0`, the read-only command `git rev-parse '0.1.0^{commit}'` returns
 `d2cffdb716b1b1d032807e49e0d5adf2305f5025`.
 
+## Architecture adoption for 0.2.1 onward
+
+The Owner selected the [Craig Architecture core profile](https://github.com/craigholland/craig_architecture/blob/0023875520c0e6d5cbdbbf2906822b6b112c2340/profiles/core.json)
+(unreleased, U01-U10 and applicable C01-C07) and
+`craig-architecture-docs-authoritative-canon-supplements-python-implementation-standard`
+at `0023875520c0e6d5cbdbbf2906822b6b112c2340`. Lead owns interpretation and
+review across the active platform. Apply typed frontend guidance at the native
+boundary. Design references and generated code are outside authored source.
+The Owner deferred `__ai__.md` (U07). Keep that gap open without substitutes
+or a full conformance claim. Verify behavior and ownership beyond static checks.
+
+Use absolute imports throughout backend, tools and tests. Write Google-style
+production docstrings explaining effects and failure guarantees. Keep native
+meaning in `backend/domain`, application exceptions in `domain/errors.py` and
+consumed Protocols in `research_engine/contracts.py`. Inject adapters at
+startup. Delivery maps wire values. Workers and adapters own process and
+storage mechanics. Only private execution state stays with its implementation.
+
+Treat an authenticated session as a temporary grant. Preserve each request's
+binding to its input, executor and dataset across launches. PostgreSQL decides
+the durable winner before reply. Reconcile uncertain replies by ID. Derive
+health from current observations and retain committed versions across activation.
+
 ## Implementation boundaries
 
 - Keep research policy free of Windows, RPC and database imports. Compose adapters

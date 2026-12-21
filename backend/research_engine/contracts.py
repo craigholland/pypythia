@@ -1,0 +1,61 @@
+"""External capabilities required to submit and inspect diagnostics."""
+
+from typing import Protocol
+
+from backend.domain.capacity import Capacity
+from backend.domain.diagnostic import Diagnostic, Grant, Receipt, Stored
+
+
+class Receipts(Protocol):
+    """Durable identity boundary. Each operation releases storage before returning."""
+
+    def ready(self) -> bool:
+        """Probe the required schema. Return False on unavailable or obsolete storage."""
+        ...
+
+    def lookup(self, key: str) -> Stored | None:
+        """Read committed inputs and result by ID, without reserving the submission.
+
+        Returns:
+            The durable pair or None when the ID is absent.
+        Raises:
+            StorageFailure: The store or required schema is unavailable.
+        """
+        ...
+
+    def commit(self, candidate: Stored) -> Stored:
+        """Atomically insert once and return the committed pair, even if another won.
+
+        Args:
+            candidate: Completed work whose key can never replace a durable binding.
+        Raises:
+            StorageFailure: Persistence failed or the committed winner could not be read.
+            CommitUncertain: Acknowledgement was lost. Reconcile under the same ID.
+        """
+        ...
+
+
+class Executors(Protocol):
+    """The host supplies live execution and observations without exposing process handles."""
+
+    @property
+    def grant(self) -> Grant | None:
+        """Return the same grant for one live negotiation, or None after revocation."""
+        ...
+
+    def capacity(self) -> Capacity:
+        """Observe workers and provider availability without waiting for replacement."""
+        ...
+
+    def compute(self, task: Diagnostic) -> Receipt:
+        """Run one authorized task on its requested worker, without persisting it.
+
+        Raises:
+            RuntimeError: No worker accepted the task or the exchange failed.
+            TimeoutError: The worker did not answer within its exchange deadline.
+        """
+        ...
+
+    def set_gpu(self, enabled: bool) -> None:
+        """Apply GPU intent, raising ValueError on bad configuration or Draining on stop."""
+        ...

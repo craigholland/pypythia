@@ -5,16 +5,16 @@ import sys
 import threading
 from pathlib import Path
 
+from backend.workers.protocol import MAJOR, receive, send
 from pythia_api.v1 import worker_pb2 as pb
-
-from .protocol import MAJOR, receive, send
 
 
 def prepare(kind: str, location: Path, version: str):
+    """Lower process priority and load one verified fixture into bounded CPU or CUDA resources."""
     import psutil
     import pyarrow as pa
 
-    from ..market_data.fixture import load
+    from backend.market_data.fixture import load
 
     psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     pa.set_cpu_count(1)
@@ -27,12 +27,14 @@ def prepare(kind: str, location: Path, version: str):
         values = cp.asarray(values)
 
     def compute():
+        """Return the row count and exact integer sum of the process-bound fixture."""
         return len(values), int(values.sum().item())
 
     return compute
 
 
 def pulse(done: threading.Event, identity):
+    """Emit exchange-bound heartbeats until the computation signals completion."""
     while not done.wait(1):
         send(
             sys.stdout.buffer,
@@ -41,6 +43,7 @@ def pulse(done: threading.Event, identity):
 
 
 def serve(kind: str):
+    """Bind this pipe to the initialization identity and reject mismatched later commands."""
     first = receive(sys.stdin.buffer, pb.Command())
     binding = first.identity
     location = Path(first.initialize.read_path)
@@ -97,6 +100,10 @@ def serve(kind: str):
 
 
 def main():
+    """Limit numerical threads before starting the selected built-in worker."""
+    from backend.adapters.runtime import limit_threads
+
+    limit_threads()
     (kind,) = sys.argv[1:]
     if kind not in ("cpu", "gpu"):
         raise ValueError("Unknown built-in type")

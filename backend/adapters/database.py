@@ -9,12 +9,13 @@ import socket
 import subprocess
 from pathlib import Path
 
-from ..market_data import fixture
-from .paths import Storage, credential, log
-from .runtime import read, write
+from backend.adapters.paths import Storage, credential, log
+from backend.adapters.runtime import read, write
+from backend.market_data import fixture
 
 
 def protect(root: Path):
+    """Restrict a fresh root to the owning Windows user and Local System before writing secrets."""
     import ntsecuritycon
     import win32api
     import win32con
@@ -38,6 +39,7 @@ def protect(root: Path):
 
 
 def tls_identity() -> tuple[bytes, bytes]:
+    """Generate a fresh loopback signing key and self-signed certificate as PEM bytes."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives import serialization as ser
@@ -68,6 +70,7 @@ def tls_identity() -> tuple[bytes, bytes]:
 
 
 def credentials():
+    """Install separate administrator, application and loopback credentials for a fresh runtime."""
     key, cert = tls_identity()
     credential("tls.key").write_bytes(key)
     credential("tls.pem").write_bytes(cert)
@@ -76,6 +79,7 @@ def credentials():
 
 
 def pgctl(action):
+    """Start or stop the configured cluster and wait for pg_ctl to confirm completion."""
     cfg = read("settings.json")
     storage = Storage.configured(cfg)
     if (storage.data / "pythia.id").read_text() != cfg["cluster_id"]:
@@ -102,6 +106,7 @@ def pgctl(action):
 
 
 def provision(storage: Storage):
+    """Initialize fresh protected roots, bootstrap PostgreSQL and select the first fixture."""
     directory = Path(os.environ["PYPYTHIA_PGBIN"]).resolve(strict=True)
     storage.initialize(protect)
     credentials()
@@ -155,6 +160,7 @@ def provision(storage: Storage):
 
 
 def setup_database(db: int):
+    """Use the fresh cluster administrator to create the research role, database and schema."""
     import psycopg
 
     with psycopg.connect(
@@ -171,7 +177,7 @@ def setup_database(db: int):
             )
         )
         conn.execute("CREATE DATABASE research OWNER pythia")
-    from .runtime import connection
+    from backend.adapters.runtime import connection
 
     with connection() as conn:
         conn.execute(Path(__file__).with_name("schema.sql").read_text())
@@ -179,13 +185,14 @@ def setup_database(db: int):
 
 
 def activate(storage: Storage, version: str):
+    """Verify immutable content before saving the version for the next backend launch."""
     fixture.resolve(storage.datasets, version)
     write("active.json", {"version": version})
 
 
 def upgrade():
     """Preserve existing client receipts when upgrading the diagnostic ledger."""
-    from .runtime import connection
+    from backend.adapters.runtime import connection
 
     with connection() as db:
         db.execute(
@@ -194,6 +201,10 @@ def upgrade():
 
 
 def main():
+    """Apply numerical limits before executing the requested storage maintenance command."""
+    from backend.adapters.runtime import limit_threads
+
+    limit_threads()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     init = commands.add_parser("init")
