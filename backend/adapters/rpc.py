@@ -39,7 +39,8 @@ def channel(port: int, certificate: bytes | None = None):
 
 
 def serve(handler, register, port: int):
-    server = grpc.server(ThreadPoolExecutor(max_workers=4), options=(("grpc.so_reuseport", 0),))
+    # Seven possible worker processes, one matching retry each, plus health and control.
+    server = grpc.server(ThreadPoolExecutor(max_workers=16), options=(("grpc.so_reuseport", 0),))
     register(handler, server)
     creds = grpc.ssl_server_credentials(
         [(credential("tls.key").read_bytes(), credential("tls.pem").read_bytes())]

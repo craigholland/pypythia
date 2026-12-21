@@ -99,7 +99,9 @@ class Gateway(api.ProviderGatewayServicer):
 
 def submit(engine: Engine, task: Diagnostic, context, session: Session | None = None):
     try:
-        rows, checksum, pid = engine.submit(task, session)
+        rows, checksum, pid = engine.submit(task, session, time_left=context.time_remaining)
+    except TimeoutError:
+        context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "Retry the saved request.")
     except ValueError as exc:
         context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
     except PermissionError as exc:

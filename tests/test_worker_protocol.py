@@ -2,6 +2,7 @@
 
 import os
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -185,3 +186,46 @@ def test_busy_and_shutdown(pool, monkeypatch):
     pool.close()
     assert worker.retiring and worker.child.proc.returncode == 0
     assert worker.child.proc.stdout.closed and worker.child.proc.stdin.closed
+
+
+@pytest.mark.parametrize("mode", ["ok", "wrong-key"])
+def test_removal_drains_only_the_current_exchange(pool, monkeypatch, mode):
+    worker = start(pool, mode)
+    entered, release, removed = threading.Event(), threading.Event(), threading.Event()
+    exchange, close = worker._exchange, worker.close
+    outcomes = []
+
+    def pause(command, expected, timeout):
+        outcomes.append(expected)
+        if expected == "result":
+            entered.set()
+            assert release.wait(4)
+        return exchange(command, expected, timeout)
+
+    def drain():
+        removed.set()
+        close()
+
+    monkeypatch.setattr(worker, "_exchange", pause)
+    monkeypatch.setattr(worker, "close", drain)
+    with ThreadPoolExecutor(2) as threads:
+        active = threads.submit(pool.compute, "extension", str(uuid4()))
+        assert entered.wait(3)
+        retiring = threads.submit(pool.close)
+        try:
+            assert removed.wait(3)
+            assert not pool.of_kind("extension") and not retiring.done()
+            with pytest.raises(RuntimeError, match="unavailable"):
+                pool.compute("extension", str(uuid4()))
+        finally:
+            release.set()
+        if mode == "ok":
+            assert active.result(timeout=3) == (1, 2, worker.pid)
+        else:
+            with pytest.raises(RuntimeError, match="interrupted"):
+                active.result(timeout=3)
+        retiring.result(timeout=4)
+    assert outcomes == (["result", "shutdown"] if mode == "ok" else ["result"])
+    assert worker.child.proc.stdout.closed and worker.child.proc.stdin.closed
+    with pytest.raises(RuntimeError, match="retiring"):
+        worker.check(str(uuid4()))

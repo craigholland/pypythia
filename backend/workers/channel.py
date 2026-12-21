@@ -20,12 +20,17 @@ DIAGNOSTIC = 10.0
 FAILURES = (OSError, RuntimeError, pywintypes.error)
 
 
+class Unavailable(RuntimeError):
+    """This pipe could not be reserved. No command was sent."""
+
+
 class Worker:
     def __init__(self, kind: str, argv: list[str], version: str, location: Path):
         self.kind = kind
         self.version = version
         self.instance = secrets.token_hex(16)
         self.pid = 0
+        self.closing = False
         self.retiring = False
         self.owner = threading.Lock()
         try:
@@ -91,14 +96,14 @@ class Worker:
 
     @property
     def available(self):
-        return not self.retiring and not self.owner.locked()
+        return not self.closing and not self.retiring and not self.owner.locked()
 
     def check(self, key: str, input_ref: bytes = b""):
         if not self.owner.acquire(blocking=False):
-            raise RuntimeError("Worker busy")
+            raise Unavailable("Worker busy")
         try:
-            if self.retiring:
-                raise RuntimeError("Worker retiring")
+            if self.closing or self.retiring:
+                raise Unavailable("Worker retiring")
             request = pb.Command(diagnostic=pb.Diagnostic(submission_id=key, input_ref=input_ref))
             result = self._exchange(request, "result", DIAGNOSTIC).result
             if (
@@ -110,6 +115,8 @@ class Worker:
             ):
                 raise RuntimeError("Invalid diagnostic result")
             return result.row_count, result.checksum, self.pid
+        except Unavailable:
+            raise
         except FAILURES as exc:
             self.retiring = True
             raise RuntimeError("Worker interrupted. Retry the saved request.") from exc
@@ -139,10 +146,11 @@ class Worker:
         self.child.close_pipes()
 
     def close(self):
-        graceful = not self.retiring
-        self.retiring = True
+        # A snapshot taken before removal must not start another exchange.
+        # Let the current owner finish and determine if the pipe is still safe.
+        self.closing = True
         with self.owner:
-            if graceful and self.child.proc.poll() is None:
+            if not self.retiring and self.child.proc.poll() is None:
                 try:
                     self._exchange(pb.Command(shutdown=pb.Shutdown()), "shutdown", 1)
                     self.child.proc.wait(timeout=1)
