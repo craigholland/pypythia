@@ -18,10 +18,18 @@ use wire::{platform_client::PlatformClient, Empty, GpuRequest, Submission};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-fn home() -> Result<PathBuf> {
-    Ok(env::var_os("PYPYTHIA_HOME")
-        .ok_or("Set PYPYTHIA_HOME first")?
-        .into())
+fn runtime_root() -> Result<PathBuf> {
+    let home = env::var_os("PYPYTHIA_HOME").filter(|s| !s.is_empty());
+    let runtime = env::var_os("PYPYTHIA_RUNTIME").filter(|s| !s.is_empty());
+    let root = match (home, runtime) {
+        (Some(parent), None) => PathBuf::from(parent).join("Runtime"),
+        (None, Some(dir)) => PathBuf::from(dir),
+        _ => return Err("Set exactly one of PYPYTHIA_HOME or PYPYTHIA_RUNTIME".into()),
+    };
+    if !root.is_absolute() {
+        return Err("Use an absolute runtime location".into());
+    }
+    Ok(root)
 }
 
 fn load(file: &Path) -> Result<Value> {
@@ -29,10 +37,10 @@ fn load(file: &Path) -> Result<Value> {
 }
 
 fn state(dir: &Path) -> Result<Value> {
-    if !dir.join("settings.json").is_file() {
-        return Err("Initialize PYPYTHIA_HOME first".into());
+    if !dir.join("Config/settings.json").is_file() {
+        return Err("Initialize a fresh runtime with backend.database init first".into());
     }
-    let file = dir.join("state.json");
+    let file = dir.join("State/state.json");
     if !file.exists() {
         return Ok(json!({"state":"new"}));
     }
@@ -59,7 +67,7 @@ fn state(dir: &Path) -> Result<Value> {
 // The Windows supervisor and backend hold exclusive byte-range locks. Read
 // without creating files, acquiring a lock or trusting a PID from an old session.
 fn owned(dir: &Path, name: &str) -> Result<bool> {
-    let mut file = match fs::File::open(dir.join(name)) {
+    let mut file = match fs::File::open(dir.join("State").join(name)) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -89,7 +97,7 @@ fn control(action: &str) -> Result<()> {
 
 // A named request is immutable. Publish a fully synced file without clobbering a
 // concurrent writer. All contenders then use the winner's original UUID.
-fn prepare(dir: &Path, label: &str, executor: &str) -> Result<Submission> {
+fn prepare(dir: &Path, label: &str, executor: &str, active: &str) -> Result<Submission> {
     if label.is_empty()
         || label.len() > 60
         || !label
@@ -101,8 +109,7 @@ fn prepare(dir: &Path, label: &str, executor: &str) -> Result<Submission> {
     if !matches!(executor, "cpu" | "gpu" | "extension" | "extension-gpu") {
         return Err("Unknown executor".into());
     }
-    let dataset = fs::read_to_string(dir.join("dataset"))?;
-    let queue = dir.join("requests");
+    let queue = dir.join("Requests");
     fs::create_dir_all(&queue)?;
     let path = queue.join(format!("request-{label}.json"));
     if !path.exists() {
@@ -110,7 +117,7 @@ fn prepare(dir: &Path, label: &str, executor: &str) -> Result<Submission> {
         let temp = queue.join(format!("{id}.tmp"));
         let data = Submission {
             submission_id: id,
-            dataset: dataset.clone(),
+            dataset: active.to_owned(),
             executor: executor.into(),
         };
         let mut file = fs::File::create_new(&temp)?;
@@ -126,7 +133,7 @@ fn prepare(dir: &Path, label: &str, executor: &str) -> Result<Submission> {
         }
     }
     let saved: Submission = serde_json::from_slice(&fs::read(path)?)?;
-    if saved.dataset != dataset || saved.executor != executor {
+    if saved.executor != executor {
         return Err("Request name already bound to different inputs".into());
     }
     Ok(saved)
@@ -136,15 +143,16 @@ fn authenticated<T>(dir: &Path, message: T) -> Result<tonic::Request<T>> {
     let mut req = tonic::Request::new(message);
     req.metadata_mut().insert(
         "authorization",
-        fs::read_to_string(dir.join("token"))?.parse()?,
+        fs::read_to_string(dir.join("Credentials/token"))?.parse()?,
     );
     Ok(req)
 }
 
 async fn connect(dir: &Path) -> Result<PlatformClient<Channel>> {
-    let cfg = load(&dir.join("settings.json"))?;
-    let tls = ClientTlsConfig::new()
-        .ca_certificate(Certificate::from_pem(fs::read(dir.join("tls.pem"))?));
+    let cfg = load(&dir.join("Config/settings.json"))?;
+    let tls = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(fs::read(
+        dir.join("Credentials/tls.pem"),
+    )?));
     let channel = Channel::from_shared(format!("https://127.0.0.1:{}", cfg["port"]))?
         .tls_config(tls)?
         .connect_timeout(Duration::from_secs(3))
@@ -188,7 +196,7 @@ async fn probe(dir: &Path) -> Result<(PlatformClient<Channel>, wire::Health)> {
 }
 
 pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value> {
-    let dir = home()?;
+    let dir = runtime_root()?;
     let mut info = state(&dir)?;
     match action {
         "open" if info["state"] != "new" => {}
@@ -227,7 +235,7 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
         return Err(reason.into());
     }
     if action == "diagnose" {
-        let saved = prepare(&dir, label, executor)?;
+        let saved = prepare(&dir, label, executor, &health.dataset)?;
         let reply = client
             .submit_diagnostic(for_launch(&dir, saved, launch)?)
             .await?
@@ -274,16 +282,18 @@ mod tests {
     fn saves_before_network_and_refuses_rebinding() -> Result<()> {
         let dir = env::temp_dir().join(Uuid::new_v4().to_string());
         fs::create_dir(&dir)?;
-        fs::write(dir.join("dataset"), "fixture-1")?;
-        let first = prepare(&dir, "sample", "cpu")?;
-        assert_eq!(first, prepare(&dir, "sample", "cpu")?);
-        assert!(prepare(&dir, "sample", "gpu").is_err());
-        assert!(prepare(&dir, "../escape", "cpu").is_err());
-        fs::write(dir.join("dataset"), "fixture-2")?;
-        assert!(prepare(&dir, "sample", "cpu").is_err());
-        fs::remove_file(dir.join("requests/request-sample.json"))?;
-        fs::remove_dir(dir.join("requests"))?;
-        fs::remove_file(dir.join("dataset"))?;
+        let first = prepare(&dir, "sample", "cpu", "fixture-1")?;
+        assert_eq!(first.dataset, "fixture-1");
+        assert_eq!(first, prepare(&dir, "sample", "cpu", "fixture-2")?);
+        assert!(prepare(&dir, "sample", "gpu", "fixture-2").is_err());
+        assert!(prepare(&dir, "../escape", "cpu", "fixture-1").is_err());
+        assert_eq!(
+            prepare(&dir, "next", "cpu", "fixture-2")?.dataset,
+            "fixture-2"
+        );
+        fs::remove_file(dir.join("Requests/request-sample.json"))?;
+        fs::remove_file(dir.join("Requests/request-next.json"))?;
+        fs::remove_dir(dir.join("Requests"))?;
         fs::remove_dir(dir)?;
         Ok(())
     }

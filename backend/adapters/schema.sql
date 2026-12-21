@@ -3,6 +3,7 @@ CREATE TABLE diagnostics (
     submission_id uuid PRIMARY KEY,
     dataset text NOT NULL,
     executor text NOT NULL,
+    input_ref bytea NOT NULL DEFAULT '',
     row_count bigint NOT NULL,
     checksum bigint NOT NULL,
     worker_pid integer NOT NULL,

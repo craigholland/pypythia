@@ -1,0 +1,287 @@
+"""Windows process boundary. Each worker reserves its own pipe."""
+
+import os
+import threading
+import time
+from collections import Counter
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from pathlib import Path
+
+import psutil
+import pywintypes
+
+from ..adapters.provider import Session, bootstrap, negotiate, validate
+from ..adapters.runtime import event
+from .channel import Unavailable, Worker
+from .launch import Child, registry
+from .recovery import Recovery
+
+
+class Pool:
+    """One lifecycle writer. Health and dispatch only take the short inventory lock."""
+
+    def __init__(self, enabled: bool, version: str, location: Path, configured: object):
+        self.commands = registry(enabled, configured)
+        self.version = version
+        self.location = location
+        self.workers: list[Worker] = []
+        self.lock = threading.Lock()
+        self.targets: Counter[str] = Counter()
+        self.recovery = {kind: Recovery() for kind in self.commands}
+        self.starters = ThreadPoolExecutor(max_workers=len(self.commands))
+        self.starting: dict[str, tuple[Future[Worker], threading.Event]] = {}
+        self.next_cpu = 0
+
+    def add(self, *kinds: str):
+        if any(kind not in self.commands for kind in kinds):
+            raise ValueError("Unregistered worker type")
+        ready = []
+        try:
+            for kind in kinds:
+                # Re-enabling a GPU must not bypass its cooldown.
+                if not self.recovery[kind].retry_at:
+                    ready.append(Worker(kind, self.commands[kind], self.version, self.location))
+        except Exception:
+            for worker in ready:
+                worker.close()
+            raise
+        with self.lock:
+            self.targets.update(kinds)
+            self.workers.extend(ready)
+
+    def _detach(self, workers: list[Worker]):
+        # Caller holds the inventory lock. Invalidate earlier dispatch snapshots.
+        for worker in workers:
+            worker.closing = True
+            self.workers.remove(worker)
+
+    def _cancel_start(self, kind: str) -> bool:
+        """Report a failed start even when release wins the race with polling."""
+        if kind not in self.starting:
+            return False
+        future, cancel = self.starting.pop(kind)
+        cancel.set()
+        try:
+            ready = future.result()
+        except CancelledError:
+            return False
+        except Exception:
+            return True
+        return ready.close()  # Readiness raced the cancellation.
+
+    def disable(self, *kinds: str):
+        with self.lock:
+            for kind in kinds:
+                self.targets.pop(kind, None)
+            workers = [w for w in self.workers if w.kind in kinds]
+            self._detach(workers)
+        # Disabled types are hidden from readers. Retain any losses that the
+        # next poll would have seen, without charging an intentional release.
+        for kind in kinds:
+            if self._cancel_start(kind):
+                self.recovery[kind].lost(time.monotonic(), startup=True)
+        for worker in workers:
+            if worker.close():
+                self.recovery[worker.kind].lost(time.monotonic())
+
+    def of_kind(self, kind: str):
+        with self.lock:
+            return [w for w in self.workers if w.kind == kind and not w.retiring]
+
+    def inventory(self):
+        with self.lock:
+            now = time.monotonic()
+            pids: dict[str, list[int]] = {k: [] for k in self.targets}
+            for worker in self.workers:
+                if not worker.retiring:
+                    pids[worker.kind].append(worker.pid)
+            issues = []
+            for kind, count in self.targets.items():
+                if len(pids[kind]) < count:
+                    budget = self.recovery[kind]
+                    reason = budget.reason or "Starting replacement"
+                    issues.append((kind, reason, budget.remaining(now), bool(pids[kind])))
+            return pids, issues
+
+    def _lost(self, kind: str, worker: Worker | None):
+        budget = self.recovery[kind]
+        with self.lock:
+            budget.lost(time.monotonic(), startup=worker is None)
+            # Exhaustion applies to the whole type, even if a sibling survived.
+            removed = [
+                w for w in self.workers if w.kind == kind and (budget.retry_at or w is worker)
+            ]
+            self._detach(removed)
+        if budget.retry_at:
+            self._cancel_start(kind)
+        for item in removed:
+            item.close()
+        event("worker_lost", kind=kind, child=worker.pid if worker else 0, reason=budget.reason)
+
+    def reconcile(self):
+        for worker in self.workers.copy():
+            if not worker.closing and not worker.healthy():
+                self._lost(worker.kind, worker)
+
+        for kind, target in self.targets.items():
+            self._refill(kind, target)
+
+    def _refill(self, kind: str, target: int):
+        budget = self.recovery[kind]
+        if kind in self.starting:
+            future, _ = self.starting[kind]
+            if not future.done():
+                return
+            del self.starting[kind]
+            try:
+                ready = future.result()
+            except Exception:
+                self._lost(kind, None)
+                return
+            with self.lock:
+                self.workers.append(ready)
+                budget.ready()
+
+        # One start per type at a time, including a single probe after exhaustion.
+        # Count retiring pipes until the next poll has disposed of them.
+        if sum(w.kind == kind for w in self.workers) >= target or budget.remaining(
+            time.monotonic()
+        ):
+            return
+        cancel = threading.Event()
+        future = self.starters.submit(
+            Worker, kind, self.commands[kind], self.version, self.location, cancel=cancel
+        )
+        self.starting[kind] = future, cancel
+
+    def compute(self, executor: str, key: str, input_ref: bytes = b""):
+        workers = self.of_kind(executor)
+        if executor == "cpu" and workers:
+            with self.lock:
+                start = self.next_cpu % len(workers)
+                self.next_cpu += 1
+            workers = workers[start:] + workers[:start]
+        # A snapshot is only a hint. The pipe owner decides whether we can
+        # reserve it. Never try another worker once an exchange has started.
+        for worker in workers:
+            try:
+                return worker.check(key, input_ref)
+            except Unavailable:
+                continue
+        with self.lock:
+            if executor in self.targets:
+                budget = self.recovery[executor]
+                if budget.reason:
+                    seconds = budget.remaining(time.monotonic())
+                    action = f"Retry in {seconds}s" if seconds else "Wait for replacement readiness"
+                    raise RuntimeError(f"{executor} is unavailable. {budget.reason}. {action}.")
+        raise RuntimeError(f"{executor} is unavailable")
+
+    def close(self):
+        self.disable(*self.targets)
+        self.starters.shutdown()
+
+
+class Provider:
+    """Reject a bad initial deployment. After startup only dependent work waits."""
+
+    STABLE_SECONDS = 60
+
+    def __init__(self, dataset: str, commands: dict, memory_mib: int):
+        self.dataset = dataset
+        self.configured = {"extension", "extension-gpu"}.intersection(commands)
+        self.memory_mib = memory_mib
+        self.child: Child | None = None
+        self.session: Session | None = None
+        self.reason = "disabled"
+        self.attempts = 0
+        self.next_retry = 0.0
+        self.ready_since: float | None = None
+
+    @property
+    def proc(self):
+        child = self.child
+        return child.proc if child else None
+
+    @property
+    def active(self) -> Session | None:
+        # The callback can arrive between process death and the next poll.
+        session = self.session
+        proc = self.proc
+        if session and proc and proc.poll() is None and session is self.session:
+            return session
+        return None
+
+    @property
+    def features(self) -> tuple[str, ...]:
+        current = self.active
+        return current.features if current else ()
+
+    def start(self):
+        exe = Path(os.getenv("PYPYTHIA_PROVIDER_PYTHON", ""))
+        root = Path(os.getenv("PYPYTHIA_PROVIDER_ROOT", ""))
+        if (
+            not exe.is_absolute()
+            or not exe.is_file()
+            or exe.suffix.lower() != ".exe"
+            or not root.is_absolute()
+            or not root.is_dir()
+        ):
+            raise ValueError(
+                "Provider required. Set PYPYTHIA_PROVIDER_ROOT and PYPYTHIA_PROVIDER_PYTHON."
+            )
+        data = bootstrap(self.dataset)
+        try:
+            self.child = Child(
+                [str(exe), "-B", "-E", "-s", "-m", "pythia_core.provider"], provider_root=root
+            )
+            cap = negotiate(self.child.proc.stdin, data)
+            session = validate(data, cap, self.configured, self.memory_mib)
+            if self.child.proc.poll() is not None:
+                raise ValueError("Provider exited during negotiation")
+            self.session = session
+            self.reason = "ready"
+            self.ready_since = time.monotonic()
+            event("provider_ready", child=self.child.proc.pid)
+        except (OSError, psutil.Error, pywintypes.error) as exc:
+            self.close()
+            raise ValueError("Provider unavailable. Check installation and containment.") from exc
+        except Exception:
+            self.close()
+            raise
+
+    def poll(self):
+        if self.proc is not None and self.proc.poll() is None:
+            if (
+                self.ready_since is not None
+                and time.monotonic() - self.ready_since >= self.STABLE_SECONDS
+            ):
+                self.attempts = 0
+                self.ready_since = None
+            return
+        if self.proc is not None:
+            self.close()
+            self.reason = "disconnected"
+            self.next_retry = time.monotonic() + 1
+            event("provider_lost")
+            return
+        if time.monotonic() < self.next_retry:
+            return
+        if self.attempts >= 3:
+            self.reason = "provider retries exhausted"
+            return
+        self.attempts += 1
+        try:
+            self.start()
+        except (ValueError, OSError, KeyError) as exc:
+            self.reason = str(exc)
+            self.next_retry = time.monotonic() + 2**self.attempts
+            event("provider_retry_failed", attempt=self.attempts)
+
+    def close(self):
+        self.session = None
+        self.ready_since = None
+        if self.child:
+            self.child.terminate()
+            self.child.close_pipes()
+            self.child = None
