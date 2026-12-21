@@ -25,7 +25,7 @@ def take_lock(name):
     return f
 
 
-def contain():
+def contain(limit_bytes: int) -> int:
     # Assign this backend before creating any children. No handle inheritance.
     job = win32job.CreateJobObject(None, f"Local\\PyPythia-{os.getpid()}")
     kind = win32job.JobObjectExtendedLimitInformation
@@ -33,7 +33,12 @@ def contain():
     cfg["BasicLimitInformation"]["LimitFlags"] = (
         win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | win32job.JOB_OBJECT_LIMIT_JOB_MEMORY
     )
-    cfg["JobMemoryLimit"] = 4 * 1024**3
+    cfg["JobMemoryLimit"] = limit_bytes
     win32job.SetInformationJobObject(job, kind, cfg)
+    applied = win32job.QueryInformationJobObject(job, kind)
+    flags = applied["BasicLimitInformation"]["LimitFlags"]
+    if not flags & win32job.JOB_OBJECT_LIMIT_JOB_MEMORY or applied["JobMemoryLimit"] != limit_bytes:
+        raise ValueError("Windows did not apply the configured job memory limit")
     win32job.AssignProcessToJobObject(job, win32api.GetCurrentProcess())
-    return job.Detach()  # Keep the handle until OS teardown, including abnormal exit.
+    job.Detach()  # Keep the handle until OS teardown, including abnormal exit.
+    return applied["JobMemoryLimit"]
