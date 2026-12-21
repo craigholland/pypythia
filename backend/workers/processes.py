@@ -4,7 +4,7 @@ import os
 import threading
 import time
 from collections import Counter
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from pathlib import Path
 
 import psutil
@@ -55,16 +55,19 @@ class Pool:
             worker.closing = True
             self.workers.remove(worker)
 
-    def _cancel_start(self, kind: str):
+    def _cancel_start(self, kind: str) -> bool:
+        """Report a failed start even when release wins the race with polling."""
         if kind not in self.starting:
-            return
+            return False
         future, cancel = self.starting.pop(kind)
         cancel.set()
         try:
             ready = future.result()
+        except CancelledError:
+            return False
         except Exception:
-            return  # Worker disposes its child on failed or cancelled initialization.
-        ready.close()  # Readiness raced the cancellation.
+            return True
+        return ready.close()  # Readiness raced the cancellation.
 
     def disable(self, *kinds: str):
         with self.lock:
@@ -72,10 +75,14 @@ class Pool:
                 self.targets.pop(kind, None)
             workers = [w for w in self.workers if w.kind in kinds]
             self._detach(workers)
+        # Disabled types are hidden from readers. Retain any losses that the
+        # next poll would have seen, without charging an intentional release.
         for kind in kinds:
-            self._cancel_start(kind)
+            if self._cancel_start(kind):
+                self.recovery[kind].lost(time.monotonic(), startup=True)
         for worker in workers:
-            worker.close()
+            if worker.close():
+                self.recovery[worker.kind].lost(time.monotonic())
 
     def of_kind(self, kind: str):
         with self.lock:

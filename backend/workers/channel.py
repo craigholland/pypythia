@@ -4,7 +4,7 @@ import secrets
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pywintypes
@@ -56,6 +56,9 @@ class Worker:
                 raise RuntimeError("Missing provider input reference support")
             self.pid = ready.pid
             event("worker_started", kind=kind, child=self.pid, launcher=self.child.proc.pid)
+        except CancelledError:
+            self._dispose()
+            raise
         except Exception as exc:
             self._dispose()
             raise ValueError(
@@ -92,8 +95,8 @@ class Worker:
             if remaining <= 0:
                 raise TimeoutError("Worker deadline exceeded")
             if cancel is not None:
-                if cancel.is_set():
-                    raise RuntimeError("Worker startup cancelled")
+                if cancel.is_set() and not pending.done():
+                    raise CancelledError
                 if not wait([pending], timeout=min(remaining, 0.1)).done:
                     continue
             reply = pending.result(min(remaining, HEARTBEAT) if expected == "result" else remaining)
@@ -163,15 +166,18 @@ class Worker:
         self.io.shutdown(cancel_futures=True)
         self.child.close_pipes()
 
-    def close(self):
+    def close(self) -> bool:
+        """Drain this pipe and report a loss that preceded intentional shutdown."""
         # A snapshot taken before removal must not start another exchange.
         # Let the current owner finish and determine if the pipe is still safe.
         self.closing = True
         with self.owner:
-            if not self.retiring and self.child.proc.poll() is None:
+            lost = self.retiring or self.child.proc.poll() is not None
+            if not lost:
                 try:
                     self._exchange(pb.Command(shutdown=pb.Shutdown()), "shutdown", 1)
                     self.child.proc.wait(timeout=1)
                 except (*FAILURES, subprocess.TimeoutExpired):
                     pass
             self._dispose()
+            return lost

@@ -136,6 +136,40 @@ def test_release_discards_ready_but_unpublished_replacement(host):
     engine.poll()
     assert ready.child.proc.poll() is not None
     assert engine.pool.inventory() == ({}, [])
+    assert len(engine.pool.recovery["gpu"].losses) == 1
+
+
+@pytest.mark.parametrize("failure", ["exchange", "start", "probe"])
+def test_release_before_poll_preserves_failure(host, failure):
+    engine, clock = host
+    pool = engine.pool
+    engine.set_gpu(True)
+    for _ in range(2 if failure == "start" else 3):
+        lose(engine, "gpu")
+        complete(engine, "gpu")
+    if failure == "exchange":
+        pool.of_kind("gpu")[0].retiring = True
+    else:
+        pool.commands["gpu"] = peer("version")
+        lose(engine, "gpu")
+        if failure == "probe":
+            clock.now = 60
+            engine.poll()
+        with pytest.raises(ValueError, match="startup failed"):
+            pool.starting["gpu"][0].result(timeout=5)
+
+    # The fourth loss or failed probe happened, but poll has not observed it.
+    engine.set_gpu(False)
+    pool.commands["gpu"] = peer()
+    engine.set_gpu(True)
+    engine.poll()
+    assert not pool.of_kind("gpu") and not pool.starting
+    assert pool.recovery["gpu"].remaining(clock.now) == 60
+    assert pool.compute("extension-gpu", str(uuid4()))[:2] == (1, 2)
+    clock.now += 60
+    engine.poll()
+    complete(engine, "gpu")
+    assert not pool.inventory()[1]
 
 
 def test_release_during_cooldown_cannot_restart_or_bypass_it(host):
@@ -176,3 +210,4 @@ def test_cancel_unready_process(host, tmp_path, action):
         engine.close()
     assert time.monotonic() - start < 5
     assert not process.is_running() and not engine.pool.starting and not engine.pool.workers
+    assert len(engine.pool.recovery["gpu"].losses) == 1
