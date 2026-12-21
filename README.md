@@ -147,13 +147,20 @@ and tests need no provider configuration.
 
 - `frontend/` contains the React and Grafloria diagnostic view and Tauri host.
   `cli/` and Tauri use `client/` for request persistence and authenticated gRPC.
-- `contracts/proto/` is the source for the v1 API. `backend/server.py` composes
-  the API, diagnostic policy, PostgreSQL ledger and worker pool. `market.py`
-  publishes and checks the versioned fixture.
-- A detached supervisor owns startup and bounded recovery. A Windows Job Object
-  contains the backend and its children. One persistent CPU worker starts by
-  default. GPU execution is opt-in. PostgreSQL and the supervisor remain outside
-  the job.
+- `contracts/proto/` defines the v1 API. `backend/server.py` wires up one
+  backend process. Within it, `backend/api/` authenticates gRPC calls and
+  translates requests and responses. `backend/research_engine/` coordinates
+  diagnostic submissions, the worker pool and the optional provider.
+- `backend/market_data/` publishes and verifies the immutable synthetic fixture.
+  `backend/domain/` defines diagnostic validation and retry rules, with packages
+  reserved for expressions, indicators, strategy, backtesting and statistics.
+- `backend/adapters/` handles Windows locks and containment, supervision,
+  runtime files, loopback transport and the PostgreSQL ledger. The existing
+  module commands and the v1 provider imports remain available under `backend`.
+- `backend/workers/` manages persistent child processes. A Windows Job Object
+  contains the backend and its children. One CPU worker starts by default.
+  GPU execution is opt-in. PostgreSQL and the detached supervisor run outside
+  the job. The supervisor owns startup and bounded recovery.
 
 Only synthetic diagnostics run here. Scheduling long experiments, checkpointing,
 backtesting, market feeds, trading and model calls are outside this build.

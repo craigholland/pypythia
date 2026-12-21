@@ -1,7 +1,18 @@
 """Serialize diagnostic acceptance per submission key. No scheduling or retry policy."""
 
-from .research import Diagnostic
+import psycopg
+
+from ..domain.diagnostic import Diagnostic
 from .runtime import connection
+
+
+def ready() -> bool:
+    try:
+        with connection() as db:
+            db.execute("SELECT 1 FROM diagnostics LIMIT 1")
+        return True
+    except psycopg.Error:
+        return False
 
 
 def submit(request: Diagnostic, compute):

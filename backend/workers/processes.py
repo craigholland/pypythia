@@ -17,8 +17,8 @@ import psutil
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
 
-from .rpc import MAJOR, channel, metadata
-from .runtime import HERE, event, read
+from ..adapters.rpc import MAJOR, channel, metadata
+from ..adapters.runtime import HERE, event, read
 
 
 def environment(enabled: bool):
