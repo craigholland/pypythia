@@ -157,12 +157,15 @@ class Pool:
 class Provider:
     """Reject a bad initial deployment. After startup only dependent work waits."""
 
+    STABLE_SECONDS = 60
+
     def __init__(self):
         self.proc = None
         self.features: list[str] = []
         self.reason = "disabled"
         self.attempts = 0
         self.next_retry = 0.0
+        self.ready_since: float | None = None
 
     def start(self):
         exe = os.environ.get("PYPYTHIA_PROVIDER_PYTHON", "")
@@ -198,16 +201,27 @@ class Provider:
             raise ValueError("Incompatible provider version, instance or capabilities")
         self.features = list(cap.features)
         self.reason = "ready"
+        self.ready_since = time.monotonic()
         event("provider_ready", child=self.proc.pid)
 
     def poll(self):
-        if self.proc and self.proc.poll() is not None:
+        if self.proc is not None and self.proc.poll() is None:
+            if (
+                self.ready_since is not None
+                and time.monotonic() - self.ready_since >= self.STABLE_SECONDS
+            ):
+                self.attempts = 0
+                self.ready_since = None
+            return
+        if self.proc is not None:
+            self.ready_since = None
             self.features = []
             self.reason = "disconnected"
             self.proc = None
             self.next_retry = time.monotonic() + 1
             event("provider_lost")
-        if self.proc is not None or time.monotonic() < self.next_retry:
+            return
+        if time.monotonic() < self.next_retry:
             return
         if self.attempts >= 3:
             self.reason = "provider retries exhausted"
@@ -221,6 +235,7 @@ class Provider:
             event("provider_retry_failed", attempt=self.attempts)
 
     def close(self):
+        self.ready_since = None
         if self.proc:
             end(self.proc)
             self.proc = None

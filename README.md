@@ -99,6 +99,14 @@ launches and long outages from earning more retries. Failure history survives
 operator stops and restarts. After a terminal failure, repair the reported cause,
 run `reset` to clear the budget and then `start`.
 
+The optional provider has a separate budget of three restart attempts. The
+backend waits one second after a disconnect and backs off for 2, 4 and 8 seconds
+after failed starts. Only 60 continuous seconds of readiness after the provider
+passes compatibility and capability checks restore all three attempts. A
+disconnect restarts the clock. If the budget runs out, status reports
+`provider retries exhausted`. Ordinary CPU diagnostics remain available.
+Repair the provider and restart the backend to try again.
+
 | Status | Operator action |
 | --- | --- |
 | `stale` | The supervisor lock is free. Use `stop` to drain a surviving backend. If both locks are free, `reset` also repairs the record. Both leave the runtime stopped and preserve prior failures. Use `start` explicitly. |
