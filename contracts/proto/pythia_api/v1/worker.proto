@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package pythia.worker.v1;
+
+// One frame per message. See docs/workers.md for framing and ordering.
+message Identity {
+  uint32 major = 1;
+  string instance = 2;  // New for every process.
+  string exchange = 3;  // New for every command, including retries.
+  string worker_type = 4;
+  string dataset = 5;
+}
+
+message Initialize { string read_path = 1; }
+message Ready { repeated string capabilities = 1; }
+message Diagnostic { string submission_id = 1; }
+message Result {
+  string submission_id = 1;
+  uint64 row_count = 2;
+  optional uint64 checksum = 3;  // Zero is valid. Omitting the checksum is not.
+}
+message Heartbeat {}
+message Shutdown {}
+
+message Command {
+  Identity identity = 1;
+  oneof operation {
+    Initialize initialize = 2;
+    Diagnostic diagnostic = 3;
+    Heartbeat heartbeat = 4;
+    Shutdown shutdown = 5;
+  }
+}
+
+message Reply {
+  Identity identity = 1;
+  uint32 pid = 2;
+  oneof outcome {
+    Ready ready = 3;
+    Result result = 4;
+    Heartbeat heartbeat = 5;
+    Shutdown shutdown = 6;
+  }
+}

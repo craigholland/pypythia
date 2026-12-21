@@ -13,10 +13,10 @@ class Draining(RuntimeError):
 
 
 class Engine:
-    def __init__(self, dataset: str, location: Path, enabled: bool):
+    def __init__(self, dataset: str, location: Path, enabled: bool, configured: object = None):
         self.dataset = dataset
         self.enabled = enabled
-        self.pool = Pool(enabled, dataset, location)
+        self.pool = Pool(enabled, dataset, location, configured)
         self.provider = Provider()
         self.lock = threading.Lock()
         self.draining = False
@@ -26,6 +26,7 @@ class Engine:
             raise ValueError("Configure one to four CPU workers")
         if self.enabled:
             self.provider.start()
+            self.pool.add("extension")
         for _ in range(count):
             self.pool.add("cpu")
 
@@ -49,24 +50,30 @@ class Engine:
         with self.lock:
             if self.draining:
                 raise Draining("Draining")
-            active = self.pool.of_kind("gpu")
+            active = [w for w in self.pool.workers if w.kind in {"gpu", "extension-gpu"}]
             if enabled and not active:
                 try:
                     self.pool.add("gpu")
+                    if "extension-gpu" in self.pool.commands:
+                        self.pool.add("extension-gpu")
                 except KeyError, ValueError, OSError:
-                    raise ValueError("Check PYPYTHIA_GPU_PYTHON and CUDA") from None
+                    for worker in self.pool.of_kind("gpu"):
+                        self.pool.remove(worker)
+                    raise ValueError(
+                        "Check GPU worker commands, PYPYTHIA_GPU_PYTHON and CUDA"
+                    ) from None
             elif not enabled and active:
-                active[0].close()
-                self.pool.workers.remove(active[0])
+                for worker in active:
+                    self.pool.remove(worker)
 
     def submit(self, task: Diagnostic):
         task.validate()
         return ledger.submit(task, self.dataset, self.compute)
 
-    def compute(self, executor):
+    def compute(self, executor: str, key: str):
         with self.lock:
             if self.draining:
                 raise Draining("Draining")
             if executor.startswith("extension") and executor not in self.provider.features:
                 raise RuntimeError("Required capability unavailable")
-            return self.pool.compute(executor)
+            return self.pool.compute(executor, key)

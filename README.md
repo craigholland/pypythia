@@ -149,9 +149,9 @@ if ($LASTEXITCODE) { throw 'Activation failed' }
 Publishing leaves the selection unchanged. Activation verifies the manifest
 and file before atomically replacing `Config/active.json`. The change applies
 on the next backend start. Until then, even a replacement worker uses the
-launch's original version and absolute read path. The host passes those as
-the final two arguments to the built-in worker command. Each worker verifies
-the bytes before decoding them.
+launch's original version and absolute read path. The host supplies both over
+the worker's private initialization pipe. Each worker verifies the bytes
+before decoding them.
 
 After restart, `sample` returns the original receipt with checksum `2147450880`.
 The new request `next` runs on B and returns `2147516416`. To switch back, use
@@ -231,8 +231,10 @@ pwsh -NoProfile -File .\tools\check.ps1 -Live -Gpu
 
 On a running, configured host use `gpu-on`, `diagnose device gpu` and `gpu-off`.
 Stop and start the host to change environments. The optional v1 provider is disabled
-by default. Explicit enablement requires a compatible installation. The public build
-and tests need no provider configuration.
+by default. Enabling it now requires a dedicated worker command alongside
+the provider installation. See [Worker configuration and v1 pipes](docs/workers.md)
+for installation, the protocol, timeouts and verification. The public build
+and tests need no external provider configuration.
 
 ## What runs where
 

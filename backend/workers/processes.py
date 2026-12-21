@@ -1,12 +1,8 @@
 """Windows process boundary. The host serializes worker requests and replacements."""
 
-import json
 import os
-import queue
 import secrets
 import subprocess as sp
-import sys
-import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -19,16 +15,15 @@ from pythia_api.v1 import platform_pb2_grpc as api
 
 from ..adapters.rpc import MAJOR, channel, metadata
 from ..adapters.runtime import HERE, event, read
+from .channel import Worker
+from .launch import registry
 
 
-def environment(enabled: bool):
-    env = os.environ.copy()
-    if enabled:
-        root = Path(env["PYPYTHIA_PROVIDER_ROOT"]).resolve(strict=True)
-        env["PYTHONPATH"] = str(root)
-    else:
-        env.pop("PYTHONPATH", None)
-    return env
+def provider_environment(root: str, instance: str):
+    return os.environ | {
+        "PYTHONPATH": str(Path(root).resolve(strict=True)),
+        "PYPYTHIA_INSTANCE": instance,
+    }
 
 
 def end(proc):
@@ -48,75 +43,9 @@ def end(proc):
     proc.wait(timeout=4)
 
 
-class Worker:
-    def __init__(self, kind: str, enabled: bool, version: str, location: Path):
-        self.kind = kind
-        self.replies: queue.Queue[str] = queue.Queue()
-        exe = sys.executable
-        if kind == "gpu":
-            exe = os.environ["PYPYTHIA_GPU_PYTHON"]
-        self.proc = sp.Popen(
-            [
-                exe,
-                "-B",
-                "-m",
-                "backend.worker",
-                kind,
-                "enabled" if enabled else "disabled",
-                version,
-                str(location),
-            ],
-            stdin=sp.PIPE,
-            stdout=sp.PIPE,
-            text=True,
-            cwd=HERE.parent,
-            env=environment(enabled),
-        )
-        threading.Thread(target=self._read, daemon=True).start()
-        try:
-            self.pid = int(self.receive(20))
-        except (ValueError, OSError, RuntimeError) as exc:
-            self.close()
-            raise ValueError(
-                f"{kind} worker startup failed. Inspect backend.log and worker dependencies."
-            ) from exc
-        event("worker_started", kind=kind, child=self.pid)
-
-    def _read(self):
-        assert self.proc.stdout is not None
-        try:
-            for line in self.proc.stdout:
-                self.replies.put(line)
-        finally:
-            self.replies.put("")
-
-    def receive(self, timeout):
-        try:
-            line = self.replies.get(timeout=timeout)
-        except queue.Empty as exc:
-            raise RuntimeError("Worker timeout") from exc
-        if not line:
-            raise RuntimeError("Worker disconnected")
-        return json.loads(line)
-
-    def check(self, extension):
-        assert self.proc.stdin is not None
-        print("extension" if extension else "check", file=self.proc.stdin, flush=True)
-        return tuple(self.receive(10))
-
-    def close(self):
-        if self.proc.stdin:
-            try:
-                self.proc.stdin.close()
-                self.proc.wait(timeout=1)
-            except OSError, sp.TimeoutExpired:
-                pass
-        end(self.proc)
-
-
 class Pool:
-    def __init__(self, enabled: bool, version: str, location: Path):
-        self.enabled = enabled
+    def __init__(self, enabled: bool, version: str, location: Path, configured: object):
+        self.commands = registry(enabled, configured)
         self.version = version
         self.location = location
         self.workers: list[Worker] = []
@@ -124,14 +53,19 @@ class Pool:
         self.next_cpu = 0
 
     def add(self, kind: str):
-        self.workers.append(Worker(kind, self.enabled, self.version, self.location))
+        if kind not in self.commands:
+            raise ValueError("Unregistered worker type")
+        self.workers.append(Worker(kind, self.commands[kind], self.version, self.location))
+
+    def remove(self, worker: Worker):
+        self.workers.remove(worker)
+        worker.close()
 
     def of_kind(self, kind: str):
-        return [w for w in self.workers if w.kind == kind]
+        return [w for w in self.workers if w.kind == kind and not w.retiring]
 
     def replace(self, worker):
-        worker.close()
-        self.workers.remove(worker)
+        self.remove(worker)
         now = time.monotonic()
         while self.losses and self.losses[0] < now - 60:
             self.losses.popleft()
@@ -143,26 +77,21 @@ class Pool:
 
     def reconcile(self):
         for worker in self.workers.copy():
-            if worker.proc.poll() is not None:
+            if not worker.healthy():
                 self.replace(worker)
 
-    def compute(self, executor: str):
-        kind = "gpu" if executor.endswith("gpu") else "cpu"
-        workers = self.of_kind(kind)
+    def compute(self, executor: str, key: str):
+        workers = [w for w in self.of_kind(executor) if w.available]
         if not workers:
-            raise RuntimeError(f"{kind} is unavailable")
+            raise RuntimeError(f"{executor} is unavailable")
         worker = workers[self.next_cpu % len(workers)]
-        if kind == "cpu":
+        if executor == "cpu":
             self.next_cpu += 1
-        try:
-            return worker.check(executor.startswith("extension"))
-        except OSError, RuntimeError:
-            end(worker.proc)
-            raise RuntimeError("Worker interrupted. Retry the saved request.") from None
+        return worker.check(key)
 
     def close(self):
-        for worker in self.workers:
-            worker.close()
+        for worker in self.workers.copy():
+            self.remove(worker)
 
 
 class Provider:
@@ -190,7 +119,7 @@ class Provider:
             [exe, "-B", "-m", "pythia_core.provider"],
             cwd=HERE.parent,
             stdin=sp.DEVNULL,
-            env=environment(True) | {"PYPYTHIA_INSTANCE": instance},
+            env=provider_environment(root, instance),
         )
         with channel(read("settings.json")["extport"]) as conn:
             stub = api.ProviderStub(conn)
