@@ -113,3 +113,14 @@ def test_explicit_commit_rejection_is_not_a_lost_reply(db, task, failure):
     db.transaction.return_value.__exit__.side_effect = failure()
     with pytest.raises(StorageFailure):
         ledger.commit(Stored(task, Receipt(1, 2, 3)))
+
+
+def test_insert_count_alone_cannot_confirm_a_commit(db, task):
+    db.execute.return_value.rowcount = 1
+    tx = db.transaction.return_value.__enter__.return_value
+    tx.status = psycopg.Transaction.Status.FAILED
+    candidate = Stored(task, Receipt(1, 2, 3))
+    with pytest.raises(CommitUncertain):
+        ledger.commit(candidate)
+    tx.status = psycopg.Transaction.Status.COMMITTED
+    assert ledger.commit(candidate) == candidate

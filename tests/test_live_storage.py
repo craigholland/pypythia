@@ -147,3 +147,46 @@ def test_retry_across_activation(tmp_path, monkeypatch):
     assert (pg / "Data/PG_VERSION").is_file() and not (pg / "Data/postmaster.pid").exists()
     for version in (first, second):
         assert fixture.resolve(datasets, version).is_file()
+
+
+def test_disconnect_around_receipt_commit(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    import psycopg
+
+    from backend.adapters import ledger
+    from backend.domain.diagnostic import Diagnostic, Receipt, Stored
+    from backend.domain.errors import CommitUncertain
+
+    runtime, cluster = tmp_path / "runtime", tmp_path / "cluster"
+    monkeypatch.setenv("PYPYTHIA_RUNTIME", str(runtime))
+
+    transaction = psycopg.Connection.transaction
+
+    @contextmanager
+    def interrupted(db):
+        with transaction(db) as tx:
+            yield tx
+            # The INSERT returned a row count, but no COMMIT has been sent.
+            db.close()
+
+    @contextmanager
+    def lost_reply(db):
+        with transaction(db) as tx:
+            yield tx
+        raise psycopg.OperationalError("lost acknowledgement")
+
+    try:
+        version = manage("init", "--postgresql", cluster, "--datasets", tmp_path / "data")
+        request = Diagnostic(str(uuid.uuid4()), version, "cpu")
+        candidate = Stored(request, Receipt(65536, 2147450880, 42))
+        for fault, expected in ((interrupted, None), (lost_reply, candidate)):
+            with monkeypatch.context() as patch:
+                patch.setattr(psycopg.Connection, "transaction", fault)
+                with pytest.raises(CommitUncertain):
+                    ledger.commit(candidate)
+            assert ledger.lookup(request.key) == expected
+        # Retrying a competing computation after a lost reply preserves the first PID.
+        assert ledger.commit(Stored(request, Receipt(65536, 2147450880, 43))) == candidate
+    finally:
+        cleanup(runtime, DB, cluster)

@@ -52,7 +52,7 @@ def commit(candidate: Stored) -> Stored:
     request, receipt = candidate.request, candidate.receipt
     committing = False
     try:
-        with connection() as db, db.transaction():
+        with connection() as db, db.transaction() as transaction:
             inserted = db.execute(
                 "INSERT INTO diagnostics(submission_id,dataset,executor,input_ref,row_count,checksum,worker_pid) "
                 "VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (submission_id) DO NOTHING",
@@ -66,15 +66,23 @@ def commit(candidate: Stored) -> Stored:
                     receipt.pid,
                 ),
             )
-            if inserted.rowcount:
-                # The transaction manager sends COMMIT on normal exit.
+            if inserted.rowcount == 1:
                 committing = True
-                return candidate
-            # A separate statement sees the concurrent winner under READ COMMITTED.
-            winner = _read(db, request.key)
-            if winner is None:
-                raise StorageFailure
-            return winner
+                winner = candidate
+            else:
+                # A separate statement sees the concurrent winner under READ COMMITTED.
+                existing = _read(db, request.key)
+                if existing is None:
+                    raise StorageFailure
+                winner = existing
+
+        # Psycopg can exit normally with FAILED on a disconnected connection.
+        # Require both successful context exit and an explicit commit status.
+        if transaction.status is not psycopg.Transaction.Status.COMMITTED:
+            if committing:
+                raise CommitUncertain
+            raise StorageFailure
+        return winner
     except psycopg.errors.UndefinedColumn as exc:
         raise UpgradeRequired from exc
     except (psycopg.Error, OSError, KeyError, ValueError) as exc:
