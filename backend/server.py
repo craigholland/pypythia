@@ -5,8 +5,10 @@ import sys
 import traceback
 
 from .adapters.native import contain, take_lock
-from .adapters.runtime import HOME, job_memory_limit_bytes, read, write
+from .adapters.paths import Storage
+from .adapters.runtime import job_memory_limit_bytes, read, write
 from .api.host import run
+from .market_data import fixture
 from .research_engine.engine import Engine
 
 
@@ -27,7 +29,10 @@ def main():
     flag = os.getenv("ENABLE_PYTHIA_CORE", "false").lower()
     if flag not in ("true", "false"):
         raise ValueError("ENABLE_PYTHIA_CORE must be true or false")
-    engine = Engine((HOME / "dataset").read_text(), flag == "true")
+    storage = Storage.configured(settings)
+    version = read("active.json")["version"]
+    dataset = fixture.resolve(storage.datasets, version)
+    engine = Engine(version, dataset, flag == "true")
     try:
         run(engine, settings)
     finally:

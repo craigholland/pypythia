@@ -4,8 +4,7 @@ import importlib
 import json
 import os
 import sys
-
-from ..adapters.runtime import HOME
+from pathlib import Path
 
 
 def main():
@@ -23,7 +22,8 @@ def main():
         extension = importlib.import_module("pythia_extension")
         if extension.CONTRACT_MAJOR != 1:
             raise ValueError("Incompatible worker extension")
-    values = load(HOME, (HOME / "dataset").read_text())
+    version, location = sys.argv[3:]
+    values = load(Path(location), version)
     if gpu:
         import cupy as cp
 

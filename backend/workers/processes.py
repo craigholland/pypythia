@@ -49,14 +49,23 @@ def end(proc):
 
 
 class Worker:
-    def __init__(self, kind: str, enabled: bool):
+    def __init__(self, kind: str, enabled: bool, version: str, location: Path):
         self.kind = kind
         self.replies: queue.Queue[str] = queue.Queue()
         exe = sys.executable
         if kind == "gpu":
             exe = os.environ["PYPYTHIA_GPU_PYTHON"]
         self.proc = sp.Popen(
-            [exe, "-B", "-m", "backend.worker", kind, "enabled" if enabled else "disabled"],
+            [
+                exe,
+                "-B",
+                "-m",
+                "backend.worker",
+                kind,
+                "enabled" if enabled else "disabled",
+                version,
+                str(location),
+            ],
             stdin=sp.PIPE,
             stdout=sp.PIPE,
             text=True,
@@ -106,14 +115,16 @@ class Worker:
 
 
 class Pool:
-    def __init__(self, enabled: bool):
+    def __init__(self, enabled: bool, version: str, location: Path):
         self.enabled = enabled
+        self.version = version
+        self.location = location
         self.workers: list[Worker] = []
         self.losses: deque[float] = deque()
         self.next_cpu = 0
 
     def add(self, kind: str):
-        self.workers.append(Worker(kind, self.enabled))
+        self.workers.append(Worker(kind, self.enabled, self.version, self.location))
 
     def of_kind(self, kind: str):
         return [w for w in self.workers if w.kind == kind]

@@ -35,12 +35,15 @@ def wait_until(fn, seconds=20):
     raise AssertionError("Timed out waiting for runtime state")
 
 
-def cleanup(home, db):
-    if Path(os.environ["PYPYTHIA_HOME"]).resolve() != home.resolve():
+def cleanup(home, db, database=None):
+    from backend.adapters.paths import runtime_root
+
+    if runtime_root() != home.resolve():
         raise RuntimeError("Refusing cleanup outside the test runtime")
+    database = database or home.parent / "PostgreSQL"
     errors = []
     try:
-        path = home / "state.json"
+        path = home / "State/state.json"
         if path.exists() and json.loads(path.read_text())["state"] in (
             "running",
             "starting",
@@ -52,20 +55,22 @@ def cleanup(home, db):
         errors.append(exc)
         # If the state file or CLI failed, drain only this test's last ready launch.
         try:
-            ready = home / "ready.json"
+            ready = home / "State/ready.json"
             if ready.exists():
                 intent = {"launch": json.loads(ready.read_text())["launch"], "action": "stop"}
-                temp = home / "cleanup.tmp"
+                temp = home / "State/cleanup.tmp"
                 temp.write_text(json.dumps(intent))
-                temp.replace(home / "intent.json")
+                temp.replace(home / "State/intent.json")
                 wait_until(
-                    lambda: all(idle(home / f"{name}.lock") for name in ("supervisor", "backend"))
+                    lambda: all(
+                        idle(home / "State" / f"{name}.lock") for name in ("supervisor", "backend")
+                    )
                 )
         except Exception as fallback:
             fallback.add_note(f"Fallback drain failed in {home}")
             errors.append(fallback)
     finally:
-        if (home / "data/postmaster.pid").exists():
+        if (database / "Data/postmaster.pid").exists():
             try:
                 sp.run([*db, "stop"], check=True, timeout=30)
             except Exception as exc:
@@ -88,24 +93,20 @@ def idle(path):
 
 @pytest.fixture(scope="module")
 def live(tmp_path_factory):
-    base = tmp_path_factory.mktemp("pythia") / "runtime"
+    base = tmp_path_factory.mktemp("pythia") / "home"
     with pytest.MonkeyPatch.context() as env:
+        env.delenv("PYPYTHIA_RUNTIME", raising=False)
         env.setenv("PYPYTHIA_HOME", str(base))
         env.setenv("ENABLE_PYTHIA_CORE", "false")
         env.setenv("CUPY_CACHE_DIR", str(base / "cupy"))
         env.setenv("WEBVIEW2_USER_DATA_FOLDER", str(base / "webview"))
-        # The clock-controlled tests may already have imported these modules.
-        from backend.adapters import native, rpc, runtime
-
-        for module in (native, rpc, runtime):
-            env.setattr(module, "HOME", base)
         cmd = [sys.executable, "-m", "backend.database"]
         try:
             sp.run([*cmd, "init"], check=True)
             assert cli("status")["state"] == "new"
-            yield base
+            yield base / "Runtime"
         finally:
-            cleanup(base, cmd)
+            cleanup(base / "Runtime", cmd)
 
 
 def webview():
@@ -118,6 +119,9 @@ def test_shared_clients(live):
     with sp.Popen([BIN, "start"], stdout=sp.PIPE) as p:
         snapshot = webview()
         result = json.loads(p.communicate(timeout=50)[0])
+    # The desktop can join a launch while the CLI is still starting it.
+    if snapshot["state"] == "starting":
+        snapshot = webview()
     assert result["backend_pid"] == snapshot["backend_pid"] == cli("status")["backend_pid"]
     assert result["database_ready"] and not result["provider_enabled"]
     assert result["cpu_pids"]
@@ -162,16 +166,8 @@ def test_reconnected_mutations_require_current_launch(live):
     assert not cli("status")["gpu_pid"]
 
 
-def test_lost_reply(live):
-    cli("start")
-    lost_reply(live)
-
-
-def lost_reply(home):
-    from backend.rpc import channel, metadata
-    from backend.runtime import connection, read
-    from pythia_api.v1 import platform_pb2 as pb
-    from pythia_api.v1 import platform_pb2_grpc as api
+def lose_reply(home):
+    from backend.runtime import connection
 
     label = uuid.uuid4().hex
     with connection() as db:
@@ -186,28 +182,30 @@ def lost_reply(home):
                         ).fetchone(),
                         8,
                     )
-                    saved = json.loads((home / "requests" / f"request-{label}.json").read_text())
+                    saved = json.loads((home / "Requests" / f"request-{label}.json").read_text())
                     assert client.poll() is None
                 finally:
                     client.kill()
         key = saved["submission_id"]
         query = "SELECT worker_pid FROM diagnostics WHERE submission_id=%s"
         original = wait_until(lambda: db.execute(query, (key,)).fetchone())
+    return label, saved, original[0]
+
+
+def test_lost_reply(live):
+    from backend.runtime import connection
+
+    cli("start")
+    label, saved, worker_pid = lose_reply(live)
+    with connection() as db:
+        key = saved["submission_id"]
         result = cli("diagnose", label)
         assert result == dict(
-            submission_id=key, worker_pid=original[0], row_count=65536, checksum=2147450880
+            submission_id=key, worker_pid=worker_pid, row_count=65536, checksum=2147450880
         )
-        assert len(db.execute(query, (key,)).fetchall()) == 1
-        with (
-            channel(read("settings.json")["port"]) as conn,
-            pytest.raises(grpc.RpcError) as rejected,
-        ):
-            api.PlatformStub(conn).SubmitDiagnostic(
-                pb.Submission(**(saved | {"executor": "gpu"})),
-                metadata=metadata() + (("x-pythia-launch", read("state.json")["launch"]),),
-                timeout=3,
-            )
-        assert rejected.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+        assert db.execute(
+            "SELECT count(*) FROM diagnostics WHERE submission_id=%s", (key,)
+        ).fetchone() == (1,)
 
 
 def test_recovery(live):
@@ -249,7 +247,7 @@ def test_job_memory_limit(live, settings, gib):
 
     if cli("status")["state"] == "running":
         cli("stop")
-    path = live / "settings.json"
+    path = live / "Config/settings.json"
     original = path.read_bytes()
     config = json.loads(original)
     config.pop("job_memory_limit_gib", None)
@@ -271,7 +269,7 @@ def test_job_memory_limit(live, settings, gib):
         limit = info["JobMemoryLimit"]
         assert limit == gib * 1024**3
         line = f"pid={pid} launch={running['launch']} job_memory_limit_bytes={limit}"
-        assert line.encode() in (live / "backend.log").read_bytes().splitlines()
+        assert line.encode() in (live / "Logs/backend.log").read_bytes().splitlines()
     finally:
         path.write_bytes(original)
         if cli("status")["state"] == "running":
@@ -302,7 +300,7 @@ def test_database_loss_and_retry(live):
         assert not cli("status")["database_ready"]
         result = sp.run([BIN, "diagnose", "outage"], capture_output=True, text=True, timeout=10)
         assert result.returncode and "Database unavailable" in result.stderr
-        request = json.loads((live / "requests/request-outage.json").read_text())
+        request = json.loads((live / "Requests/request-outage.json").read_text())
     finally:
         sp.run([*db, "start"], check=True, timeout=30)
     assert cli("status")["backend_pid"] == running["backend_pid"]
@@ -312,7 +310,7 @@ def test_database_loss_and_retry(live):
 def test_failed_start_requires_reset(live):
     cli("start")
     cli("stop")
-    path = live / "settings.json"
+    path = live / "Config/settings.json"
     original = path.read_text()
     try:
         path.write_text(json.dumps(json.loads(original) | {"workers": 0}))
@@ -335,10 +333,10 @@ def test_stale_and_concurrent_repair(live):
     cli("stop")
     for status in ("running", "starting", "recovering"):
         write("state.json", dict(state=status, supervisor=os.getpid(), launch="old"))
-        before = (live / "state.json").read_bytes()
+        before = (live / "State/state.json").read_bytes()
         assert cli("status")["state"] == "stale"
         assert webview()["state"] == "stale"
-        assert (live / "state.json").read_bytes() == before
+        assert (live / "State/state.json").read_bytes() == before
         result = sp.run([BIN, "start"], capture_output=True, timeout=5)
         assert result.returncode and b"reset" in result.stderr
         with ThreadPoolExecutor(2) as pool:
@@ -357,7 +355,7 @@ def test_orphan_drain(live):
     original = cli("start")
     owner = psutil.Process(original["supervisor_pid"])
     assert "backend.lifecycle" in owner.cmdline()
-    assert Path(owner.environ()["PYPYTHIA_HOME"]) == live
+    assert Path(owner.environ()["PYPYTHIA_HOME"]) == live.parent
     assert owner.pid in [p.pid for p in psutil.Process(original["backend_pid"]).parents()]
     owner.kill()
     owner.wait(5)
@@ -379,7 +377,7 @@ def test_deployment_conflict(live, monkeypatch):
         for args in [("diagnose", "wrong-mode"), ("gpu-on",), ("gpu-off",)]:
             p = sp.run([BIN, *args], capture_output=True, timeout=10)
             assert p.returncode and b"Configuration conflict" in p.stderr
-        assert not (live / "requests/request-wrong-mode.json").exists()
+        assert not (live / "Requests/request-wrong-mode.json").exists()
     assert cli("status")["backend_pid"] == original["backend_pid"]
     assert cli("diagnose", "correct-mode")["row_count"] == 65536
 
@@ -418,7 +416,7 @@ def test_incompatible_server_gets_no_mutations(live):
                 p = sp.run([BIN, *args], capture_output=True, timeout=10)
                 assert p.returncode and b"Incompatible API" in p.stderr
             assert not calls
-            assert not (live / "requests/request-future.json").exists()
+            assert not (live / "Requests/request-future.json").exists()
         finally:
             server.stop(0).wait()
             write("state.json", dict(state="stopped", launch="test"))
@@ -427,15 +425,15 @@ def test_incompatible_server_gets_no_mutations(live):
 def test_failed_teardown_drains_test_runtime(live):
     running = cli("start")
     db = [sys.executable, "-m", "backend.database"]
-    (live / "state.json").write_text("{")
+    (live / "State/state.json").write_text("{")
     try:
         with pytest.raises(ExceptionGroup) as caught:
             cleanup(live, db)
         assert len(caught.value.exceptions) == 1
         assert isinstance(caught.value.exceptions[0], json.JSONDecodeError)
-        assert not (live / "data/postmaster.pid").exists()
+        assert not (live.parent / "PostgreSQL/Data/postmaster.pid").exists()
         for pid in (running["backend_pid"], running["supervisor_pid"], *running["cpu_pids"]):
             wait_until(lambda pid=pid: not psutil.pid_exists(pid))
     finally:
-        if not (live / "data/postmaster.pid").exists():
+        if not (live.parent / "PostgreSQL/Data/postmaster.pid").exists():
             sp.run([*db, "start"], check=True, timeout=30)

@@ -1,26 +1,20 @@
 """Create a disposable loopback-only data cluster. Never adopt an existing cluster."""
 
+import argparse
 import datetime as dt
 import ipaddress
 import os
 import secrets
 import socket
 import subprocess
-import sys
 from pathlib import Path
 
-from .runtime import HERE, HOME, read, write
+from ..market_data import fixture
+from .paths import Storage, credential, log
+from .runtime import read, write
 
 
-def protect():
-    if (
-        HOME.exists()
-        or (HOME / ".git").exists()
-        or HERE in HOME.parents
-        or any((p / ".git").exists() for p in HOME.parents)
-    ):
-        raise SystemExit("Choose a new PYPYTHIA_HOME outside Git")
-    HOME.mkdir(parents=True)
+def protect(root: Path):
     import ntsecuritycon
     import win32api
     import win32con
@@ -33,7 +27,7 @@ def protect():
     for principal in (sid, sec.CreateWellKnownSid(sec.WinLocalSystemSid)):
         acl.AddAccessAllowedAceEx(sec.ACL_REVISION, 3, ntsecuritycon.FILE_ALL_ACCESS, principal)
     sec.SetNamedSecurityInfo(
-        str(HOME),
+        str(root),
         sec.SE_FILE_OBJECT,
         sec.DACL_SECURITY_INFORMATION | sec.PROTECTED_DACL_SECURITY_INFORMATION,
         None,
@@ -67,45 +61,45 @@ def credentials():
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
-    (HOME / "tls.key").write_bytes(
+    credential("tls.key").write_bytes(
         key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
     )
-    (HOME / "tls.pem").write_bytes(cert.public_bytes(ser.Encoding.PEM))
+    credential("tls.pem").write_bytes(cert.public_bytes(ser.Encoding.PEM))
     for file in ("token", "provider.token", "admin.password", "db.password"):
-        (HOME / file).write_text(secrets.token_hex(32))
+        credential(file).write_text(secrets.token_hex(32))
 
 
 def pgctl(action):
     cfg = read("settings.json")
-    if cfg["home"] != str(HOME):
-        raise SystemExit("Wrong cluster")
+    storage = Storage.configured(cfg)
+    if (storage.data / "pythia.id").read_text() != cfg["cluster_id"]:
+        raise ValueError("Wrong cluster")
     exe = Path(cfg["bin"]) / "pg_ctl.exe"
-    cmd: list[str | Path] = [exe, "-D", HOME / "data", "-w", "-t", "20"]
+    cmd: list[str | Path] = [exe, "-D", storage.data, "-w", "-t", "20"]
     if action == "start":
-        cmd += ["-l", HOME / "postgres.log"]
+        cmd += ["-l", log("postgres.log")]
     elif action == "stop":
         cmd += ["-m", "fast"]
     else:
         raise ValueError(action)
     # A long-lived server must not keep the calling PowerShell pipeline open.
-    with (HOME / "pgctl.log").open("ab") as log:
+    with log("pgctl.log").open("ab") as output:
         subprocess.run(
             cmd + [action],
             check=True,
             stdin=subprocess.DEVNULL,
-            stdout=log,
+            stdout=output,
             stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
         )
     print(f"pg_ctl {action} completed. See pgctl.log and postgres.log.")
 
 
-def provision():
-    import psycopg
-
+def provision(storage: Storage):
     directory = Path(os.environ["PYPYTHIA_PGBIN"]).resolve(strict=True)
-    protect()
+    storage.initialize(protect)
     credentials()
+    cluster_id = secrets.token_hex(16)
     with socket.socket() as a, socket.socket() as b, socket.socket() as c:
         for sock in [a, b, c]:
             sock.bind(("127.0.0.1", 0))
@@ -114,7 +108,8 @@ def provision():
         "settings.json",
         {
             "bin": str(directory),
-            "home": str(HOME),
+            "roots": storage.settings(),
+            "cluster_id": cluster_id,
             "port": api,
             "pgport": db,
             "extport": ext,
@@ -125,7 +120,7 @@ def provision():
         [
             directory / "initdb.exe",
             "-D",
-            HOME / "data",
+            storage.data,
             "--no-locale",
             "-E",
             "UTF8",
@@ -133,26 +128,40 @@ def provision():
             "-U",
             "pythia_admin",
             "--pwfile",
-            HOME / "admin.password",
+            credential("admin.password"),
         ],
         check=True,
     )
-    with (HOME / "data" / "postgresql.conf").open("a") as f:
+    (storage.data / "pythia.id").write_text(cluster_id)
+    with (storage.data / "postgresql.conf").open("a") as f:
         f.write(
             f"\nlisten_addresses='127.0.0.1'\nport={db}\nshared_buffers='32MB'\nmax_connections=15\nfsync=on\nsynchronous_commit=on\n"
         )
+    version = fixture.publish(storage.datasets)
+    activate(storage, version)
     pgctl("start")
+    try:
+        setup_database(db)
+    except BaseException:
+        pgctl("stop")
+        raise
+    print(version)
+
+
+def setup_database(db: int):
+    import psycopg
+
     with psycopg.connect(
         host="127.0.0.1",
         port=db,
         dbname="postgres",
         user="pythia_admin",
-        password=(HOME / "admin.password").read_text(),
+        password=credential("admin.password").read_text(),
         autocommit=True,
     ) as conn:
         conn.execute(
             psycopg.sql.SQL("CREATE ROLE pythia LOGIN PASSWORD {}").format(
-                psycopg.sql.Literal((HOME / "db.password").read_text())
+                psycopg.sql.Literal(credential("db.password").read_text())
             )
         )
         conn.execute("CREATE DATABASE research OWNER pythia")
@@ -161,15 +170,35 @@ def provision():
     with connection() as conn:
         conn.execute(Path(__file__).with_name("schema.sql").read_text())
         print(conn.execute("SELECT version()").fetchone())
-    from ..market_data.fixture import publish
 
-    print(publish(HOME))
+
+def activate(storage: Storage, version: str):
+    fixture.resolve(storage.datasets, version)
+    write("active.json", {"version": version})
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in {"init", "start", "stop"}:
-        raise SystemExit("Usage: python -m backend.database init|start|stop")
-    if sys.argv[1] == "init":
-        provision()
-    else:
-        pgctl(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("--postgresql", type=Path)
+    init.add_argument("--datasets", type=Path)
+    commands.add_parser("start")
+    commands.add_parser("stop")
+    commands.add_parser("publish").add_argument("--offset", type=int, required=True)
+    commands.add_parser("activate").add_argument("version")
+    args = parser.parse_args()
+    try:
+        if args.action == "init":
+            provision(Storage.new(args.postgresql, args.datasets))
+        elif args.action in {"start", "stop"}:
+            pgctl(args.action)
+        else:
+            storage = Storage.configured(read("settings.json"))
+            if args.action == "publish":
+                print(fixture.publish(storage.datasets, args.offset))
+            else:
+                activate(storage, args.version)
+                print("Selected for the next backend start.")
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))

@@ -1,6 +1,7 @@
 """Coordinate diagnostics and the lifetime of their executors."""
 
 import threading
+from pathlib import Path
 
 from ..adapters import ledger
 from ..domain.diagnostic import Diagnostic
@@ -12,10 +13,10 @@ class Draining(RuntimeError):
 
 
 class Engine:
-    def __init__(self, dataset: str, enabled: bool):
+    def __init__(self, dataset: str, location: Path, enabled: bool):
         self.dataset = dataset
         self.enabled = enabled
-        self.pool = Pool(enabled)
+        self.pool = Pool(enabled, dataset, location)
         self.provider = Provider()
         self.lock = threading.Lock()
         self.draining = False
@@ -59,8 +60,8 @@ class Engine:
                 self.pool.workers.remove(active[0])
 
     def submit(self, task: Diagnostic):
-        task.validate(self.dataset)
-        return ledger.submit(task, self.compute)
+        task.validate()
+        return ledger.submit(task, self.dataset, self.compute)
 
     def compute(self, executor):
         with self.lock:
