@@ -753,6 +753,28 @@ dialog[aria-label="Notifications"] .panel-heading {
   padding: 0.5rem 1rem;
   background: #382b1b;
 }
+.placement-warning {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem 1rem;
+}
+.placement-warning button {
+  border: 1px solid #ffda9f;
+  background: var(--amber);
+  color: var(--bg);
+  font-weight: 600;
+}
+.placement-warning .symbol {
+  color: inherit;
+}
+.placement-warning button:enabled:hover {
+  background: #ffda9f;
+  color: var(--bg);
+}
+.placement-warning button:focus-visible {
+  outline-offset: 2px;
+}
 .preferences {
   display: grid;
   grid-template-columns: 15rem minmax(0, 1fr);
