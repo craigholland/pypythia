@@ -122,6 +122,38 @@ export function parseSnapshot(value: unknown): Snapshot {
   throw new Error("Invalid backend status");
 }
 
+// Only the built-in controls have a known catalog binding in this client.
+// Provider actions on legacy hosts still use their negotiated feature flags.
+function supportedControl(
+  item: Record<string, unknown>,
+  req: Record<string, unknown>,
+  snapshot: Running,
+) {
+  if (
+    item.owner !== 1 ||
+    item.available !== true ||
+    item.accepts_input_ref !== false ||
+    !text(item.label) ||
+    req.cpu_slots !== 1 ||
+    !uint32(req.memory_mib) ||
+    req.memory_mib === 0
+  )
+    return false;
+  switch (req.worker_type) {
+    case "cpu":
+      return req.gpu_slots === 0 && req.vram_mib === 0;
+    case "gpu":
+      return (
+        snapshot.gpu_enabled &&
+        req.gpu_slots === 1 &&
+        uint32(req.vram_mib) &&
+        req.vram_mib > 0
+      );
+    default:
+      return false;
+  }
+}
+
 // Keep the original snapshot validator as the 0.2.1 compatibility check.
 // An advertised catalog replaces the legacy recovery projection, even if empty.
 export function parseRuntimeSnapshot(value: unknown): Snapshot {
@@ -142,8 +174,7 @@ export function parseRuntimeSnapshot(value: unknown): Snapshot {
     if (!text(key) || seen.has(key) || typeof item.available !== "boolean")
       throw new Error("Invalid worker entry");
     seen.add(key);
-    // A catalog may restrict the existing controls. Unknown owners grant nothing.
-    if (item.available && (item.owner === 1 || item.owner === 2))
+    if (supportedControl(item, item.requirements, snapshot))
       catalogChoices.push(key);
     const detail = item.recovery;
     if (detail == null) continue;

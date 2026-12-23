@@ -40,6 +40,19 @@ The [mixed example](../contracts/fixtures/health-mixed.json) is a synthetic
 Health reply shared by Python, Rust and desktop tests. One CPU sibling can
 serve work and one unfamiliar type is cooling down. The old decoder still
 offers the working CPU and GPU. The new reader reports both incidents.
+The transitional controls accept only declared built-in CPU and GPU bindings
+with matching slot, memory and input requirements. A contradictory entry
+cannot enable a check. Receipt lookup stays independent of dispatch eligibility.
+
+To repeat the compatibility check after the reader evolves, use a full clone
+and read both `contracts/proto/pythia_api/v1/platform.proto` and
+`frontend/src/health.ts` with `git show <commit>:<path>` at the released
+0.2.1 commit `ab4cdebd6c3c128cf32c3bcc7b26e4bf232430d6`. Decode the current
+GetHealth and SetGpu fixture bytes using that descriptor in a separate pool.
+Include default scalar and repeated values and keep snake_case names. Add
+`state: "running"` and run the released `parseSnapshot` and `executors`
+against the cases in `frontend/src/runtime-contract.test.ts`, including the
+invalid field-14 control. This comparison needs no running host.
 
 ## Resource samples
 
