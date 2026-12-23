@@ -1,0 +1,299 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { version } from "../package.json";
+import { Icon } from "./Icon";
+import { Pending, Research, sections, type Section } from "./Research";
+import type { Observation } from "./runtime";
+
+type DialogName =
+  "Displays" | "Settings" | "Notifications" | "Runtime Diagnostics";
+
+function Clock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <time className="mono" dateTime={now.toISOString()}>
+      {now.toISOString().slice(11, 19)} UTC
+    </time>
+  );
+}
+
+function StatusBar({
+  snapshot: s,
+  open,
+}: {
+  snapshot: Observation;
+  open: () => void;
+}) {
+  const online = s.state === "running";
+  return (
+    <footer className="statusbar">
+      <button onClick={open}>
+        <i className={online ? "good" : "attention"} />
+        Backend {s.state}
+      </button>
+      <button onClick={open}>
+        <Icon name="Database" />
+        PostgreSQL{" "}
+        {online ? (s.database_ready ? "ready" : "offline") : "unavailable"}
+      </button>
+      <button onClick={open}>
+        Provider {online ? s.provider_status : "unavailable"}
+      </button>
+      <span className="spacer" />
+      <button onClick={open}>
+        <Icon name="Processor" />
+        CPU workers {online ? s.cpu_pids.length : "—"}
+      </button>
+      <button onClick={open}>
+        GPU{" "}
+        {online
+          ? s.gpu_pid
+            ? "active"
+            : s.gpu_enabled
+              ? "recovering"
+              : s.gpu_configured
+                ? "idle"
+                : "unconfigured"
+          : "—"}
+      </button>
+      <button onClick={open}>Memory —</button>
+      <Clock />
+      <span className="mono">v{version}</span>
+    </footer>
+  );
+}
+
+function TitleBar({
+  primary,
+  section,
+  navigate,
+  open,
+}: {
+  primary: boolean;
+  section: Section;
+  navigate: (section: Section) => void;
+  open: (name: DialogName) => void;
+}) {
+  const [failure, setFailure] = useState("");
+  function control(action: "minimize" | "toggleMaximize" | "close") {
+    void getCurrentWindow()
+      [action]()
+      .catch((e) => setFailure(String(e)));
+  }
+  return (
+    <header className="titlebar" data-tauri-drag-region="">
+      <div className="brand" data-tauri-drag-region="">
+        <svg viewBox="0 0 36 32" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M0 32 18 0l18 32h-9L18 15 9 32Zm13 0 5-9 5 9Z"
+          />
+          <path fill="#a2fae9" d="M0 32 18 0l4.4 8L9 32Z" />
+        </svg>
+        <b>PyPythia</b>
+      </div>
+      <nav aria-label="Research">
+        {sections.map((name) => (
+          <button
+            key={name}
+            aria-current={section === name ? "page" : undefined}
+            onClick={() => navigate(name)}
+          >
+            <Icon name={name} />
+            {name}
+          </button>
+        ))}
+      </nav>
+      <div className="spacer" data-tauri-drag-region="" />
+      {primary && (
+        <div className="global">
+          <button
+            title="Displays"
+            aria-label="Displays"
+            onClick={() => open("Displays")}
+          >
+            <Icon name="Displays" />
+            <span>Displays</span>
+          </button>
+          <button
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => open("Settings")}
+          >
+            <Icon name="Settings" />
+          </button>
+          <button
+            title="Notifications"
+            aria-label="Notifications"
+            onClick={() => open("Notifications")}
+          >
+            <Icon name="Notifications" />
+          </button>
+        </div>
+      )}
+      <div className="window-controls">
+        <button
+          aria-label="Minimize"
+          title="Minimize"
+          onClick={() => control("minimize")}
+        >
+          <Icon name="Minimize" />
+        </button>
+        <button
+          aria-label="Maximize or restore"
+          title="Maximize or restore"
+          onClick={() => control("toggleMaximize")}
+        >
+          <Icon name="Maximize" />
+        </button>
+        <button
+          aria-label="Close window"
+          title="Close window"
+          onClick={() => control("close")}
+        >
+          <Icon name="Close" />
+        </button>
+      </div>
+      {failure && <p role="alert">{failure}</p>}
+    </header>
+  );
+}
+
+function Panel({
+  name,
+  close,
+  children,
+}: {
+  name: DialogName;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog ref={ref} aria-label={name} onCancel={close}>
+      <div className="panel-heading">
+        <h1>{name}</h1>
+        <button aria-label="Close dialog" onClick={close}>
+          <Icon name="Close" />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+
+export function Workspace({
+  primary,
+  snapshot,
+  children,
+}: {
+  primary: boolean;
+  snapshot: Observation;
+  children: ReactNode;
+}) {
+  const [active, navigate] = useState<Section>("Overview");
+  const [panel, open] = useState<DialogName | null>(null);
+  const [focused, focus] = useState(false);
+  const workspace = useRef<HTMLDivElement>(null);
+  const exit = useRef<HTMLButtonElement>(null);
+  const restore = useRef<HTMLElement | null>(null);
+  const diagnostics = () => open("Runtime Diagnostics");
+  useEffect(() => {
+    const view = workspace.current!.ownerDocument.defaultView!;
+    function keydown(event: KeyboardEvent) {
+      if (
+        event.key !== "F11" ||
+        (event.target instanceof Element &&
+          event.target !== view.document.body &&
+          !workspace.current?.contains(event.target))
+      )
+        return;
+      event.preventDefault();
+      if (!event.repeat && !panel) focus((value) => !value);
+    }
+    view.addEventListener("keydown", keydown);
+    return () => view.removeEventListener("keydown", keydown);
+  }, [panel]);
+  useLayoutEffect(() => {
+    if (focused) {
+      exit.current?.focus();
+    } else {
+      restore.current?.focus();
+      restore.current = null;
+    }
+  }, [focused]);
+  return (
+    <div
+      ref={workspace}
+      className={focused ? "workspace focused" : "workspace"}
+      onFocus={(event) => {
+        if (!focused && !panel) restore.current = event.target;
+      }}
+    >
+      <TitleBar
+        primary={primary}
+        section={active}
+        navigate={navigate}
+        open={open}
+      />
+      <main>
+        {sections.map((name) => (
+          <div
+            className="view"
+            role="region"
+            key={name}
+            aria-label={name}
+            hidden={name !== active}
+          >
+            <Research
+              section={name}
+              snapshot={snapshot}
+              navigate={navigate}
+              diagnostics={diagnostics}
+            />
+          </div>
+        ))}
+      </main>
+      <StatusBar snapshot={snapshot} open={diagnostics} />
+      {focused && (
+        <button ref={exit} className="exit-focus" onClick={() => focus(false)}>
+          <Icon name="Focus" />
+          Exit focus <kbd>F11</kbd>
+        </button>
+      )}
+      {panel && (
+        <Panel name={panel} close={() => open(null)}>
+          {panel === "Runtime Diagnostics" ? (
+            children
+          ) : panel === "Settings" ? (
+            <button className="settings-link" onClick={diagnostics}>
+              <Icon name="Pulse" />
+              Runtime Diagnostics
+              <Icon name="Arrow" />
+            </button>
+          ) : (
+            <div className="empty">
+              <Icon name={panel} />
+              <Pending />
+            </div>
+          )}
+        </Panel>
+      )}
+    </div>
+  );
+}

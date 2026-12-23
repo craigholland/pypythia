@@ -81,10 +81,22 @@ request or dispatches work. A missing local request, missing commit
 Refresh status after a launch change. To explicitly retry uncommitted work,
 use **Run check** or `diagnose NAME EXECUTOR` with the original inputs.
 
-The desktop polls status every four seconds, skipping ticks while a poll or
-user action is pending. Refresh supersedes earlier status replies. The native
-desktop bridge sends row counts and checksums as decimal strings so the view
-can show exact integers. The CLI retains numeric JSON fields.
+The desktop opens on Research Overview. Open **Runtime Diagnostics** there,
+from Settings or from the bottom status bar to manage the backend, run a
+worker check or retrieve a receipt. Navigation retains each section in the
+current window. Press **F11** to hide the title bar, status bar and optional
+panels in that window. Press **F11** again or choose **Exit focus** to return.
+Markets and Expression Designer reserve space for future tools. Displays,
+notifications and regions marked **Under Development** have no research
+or layout actions yet.
+
+One native monitor makes the initial `open` decision per desktop instance.
+Each view subscribes to its latest observation. The monitor waits four seconds
+between probes, skips checks during user actions and reconnects through
+read-only `status` after a failure. A user action supersedes older observations.
+The native bridge returns diagnostic results only to the requesting view and
+sends row counts and checksums as decimal strings so the view can show exact
+integers. The CLI retains numeric JSON fields.
 
 After a restart, retrying a saved name uses the new launch identity with the
 original UUID, version and executor. An exact committed match returns the saved
@@ -314,7 +326,7 @@ and tests need no external provider configuration.
 
 ## What runs where
 
-- `frontend/` contains the React and Grafloria diagnostic view and Tauri host.
+- `frontend/` contains the React research shell, Grafloria diagnostics and Tauri host.
   `cli/` and Tauri use `client/` for request persistence and authenticated gRPC.
 - `contracts/proto/` defines the v1 API. `backend/server.py` wires up one
   backend process. Within it, `backend/api/` authenticates gRPC calls and
