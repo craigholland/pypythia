@@ -444,7 +444,8 @@ and tests need no external provider configuration.
   diagnostic submissions, durable replay and status via injected capabilities.
   `backend/workers/host.py` owns the pool and optional provider lifecycle.
 - `backend/market_data/` publishes and verifies the immutable synthetic fixture.
-  `backend/domain/` defines diagnostic validation and retry rules, with packages
+  `backend/domain/` defines [FX time and replay rules](docs/market-time.md)
+  alongside diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.
 - `backend/adapters/` handles Windows locks and containment, supervision,
   runtime files, loopback transport and the PostgreSQL ledger. Host code and

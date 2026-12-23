@@ -574,6 +574,7 @@ dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "pyarrow" },
     { name = "pywin32" },
+    { name = "tzdata" },
 ]
 
 [package.optional-dependencies]
@@ -601,6 +602,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },
     { name = "pyarrow", specifier = ">=24" },
     { name = "pywin32", specifier = ">=311" },
+    { name = "tzdata" },
 ]
 provides-extras = ["gpu"]
 
