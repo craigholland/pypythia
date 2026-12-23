@@ -4,7 +4,7 @@ mod drain;
 mod placement;
 use crate::profile::{
     layout::{assigned, fallback, Display, Slot},
-    Edit, Section, Snapshot, Store, View,
+    Edit, Placement, Section, Snapshot, Store, View,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,6 +21,7 @@ pub enum Action {
     Inspect,
     Add { display: String },
     Move { window: String, display: String },
+    Show { window: String },
 }
 
 #[derive(Serialize)]
@@ -95,19 +96,50 @@ impl Scene {
     }
 
     fn reposition(&mut self, app: &AppHandle) -> Result<()> {
-        for (label, slot) in &mut self.slots {
-            let screen = assigned(&self.screens, &slot.target);
+        self.arrange(
+            |label| app.get_webview_window(label).is_some(),
+            |label, p, screens| placement::place(app, label, p, screens),
+        )
+    }
+
+    fn arrange(
+        &mut self,
+        exists: impl Fn(&str) -> bool,
+        mut place: impl FnMut(&str, &Placement, &[Display]) -> Result<Placement>,
+    ) -> Result<()> {
+        let screens = &self.screens;
+        let backup = fallback(screens);
+        let primary_missing = assigned(screens, &self.slots["main"].target).is_none();
+        let share = primary_missing
+            && self
+                .slots
+                .values()
+                .any(|s| assigned(screens, &s.target) == Some(backup));
+        // The main label sorts before research-* labels. Place it last so its
+        // Displays controls remain reachable even where two frames cannot fit.
+        for (label, slot) in self.slots.iter_mut().rev() {
+            let screen = assigned(screens, &slot.target);
             slot.temporary = screen.is_none();
             // Reserve a missing secondary without inventing a new assignment.
-            if slot.temporary && !slot.saved.primary && app.get_webview_window(label).is_none() {
+            if slot.temporary && !slot.saved.primary && !exists(label) {
+                slot.actual = None;
                 continue;
             }
-            let destination = screen.unwrap_or_else(|| fallback(&self.screens));
-            let p = destination.fit(
-                &slot.target,
-                slot.temporary || slot.target.monitor == "primary",
-            );
-            slot.actual = Some(placement::place(app, label, &p, &self.screens)?);
+            let destination = screen.unwrap_or(backup);
+            let tile = if share && destination == backup {
+                destination.half(slot.saved.primary)
+            } else {
+                None
+            };
+            slot.tiled = tile.is_some();
+            let p = tile.unwrap_or_else(|| {
+                destination.fit(
+                    &slot.target,
+                    slot.temporary || slot.target.monitor == "primary",
+                )
+            });
+            let observed = place(label, &p, screens)?;
+            slot.placed(p, observed);
         }
         Ok(())
     }
@@ -134,7 +166,8 @@ impl Scene {
                 if display.is_none() {
                     // A drag onto a display too small for the shell cannot strand the controls.
                     let p = fallback(&self.screens).fit(previous, true);
-                    s.actual = Some(placement::place(app, label, &p, &self.screens)?);
+                    let observed = placement::place(app, label, &p, &self.screens)?;
+                    s.placed(p, observed);
                 } else {
                     s.observe(actual);
                 }
@@ -147,6 +180,20 @@ impl Scene {
         self.refresh(app)?;
         let (display, window) = match action {
             Action::Inspect => return Ok(self.project()),
+            Action::Show { window } => {
+                let slot = self.slots.get(&window).ok_or("Window closed.")?;
+                if slot.saved.primary || slot.actual.is_none() {
+                    return Err("Choose an active secondary window.".into());
+                }
+                let w = app.get_webview_window(&window).ok_or("Window closed.")?;
+                if !crate::smoke() {
+                    if w.is_minimized()? {
+                        w.unminimize()?;
+                    }
+                    w.set_focus()?;
+                }
+                return Ok(self.project());
+            }
             Action::Add { display } => (display, None),
             Action::Move { display, window } => (display, Some(window)),
         };
@@ -159,10 +206,12 @@ impl Scene {
             let slot = self.slots.get_mut(&id).ok_or("Window closed.")?;
             let p = screen.fit(slot.actual.as_ref().unwrap_or(&slot.target), true);
             let actual = placement::place(app, &id, &p, &self.screens)?;
-            if !slot.temporary {
-                slot.target = actual.clone();
+            slot.tiled = false;
+            if slot.temporary {
+                slot.placed(p, actual);
+            } else {
+                slot.target = slot.placed(p, actual).clone();
             }
-            slot.actual = Some(actual);
         } else {
             let id = format!("research-{}", Uuid::new_v4());
             let mut slot = Slot::add(id.clone(), screen);
@@ -239,6 +288,9 @@ pub struct Desktop {
     store: Arc<Store>,
     drain: drain::Drain,
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Desktop {
     pub fn start(app: &AppHandle, store: Arc<Store>) -> Result<()> {

@@ -48,6 +48,24 @@ impl Display {
         (logical as f64 * self.scale).round() as u32
     }
 
+    // Share only a usable work area. A narrow screen can still switch windows.
+    pub fn half(&self, first: bool) -> Option<Placement> {
+        let width = self.work.width / 2;
+        if width < self.pixels(760) || self.work.height < self.pixels(560) {
+            return None;
+        }
+        let offset = if first { 0 } else { width };
+        Some(Placement {
+            monitor: self.name.clone(),
+            x: self.work.x.saturating_add(offset as i32),
+            y: self.work.y,
+            width,
+            height: self.work.height,
+            maximized: false,
+            reference: Some(self.reference()),
+        })
+    }
+
     // Windows uses signed physical coordinates. Rebase restored offsets on the
     // work area and preserve logical size across DPI and arrangement changes.
     pub fn fit(&self, p: &Placement, center: bool) -> Placement {
@@ -124,6 +142,8 @@ pub struct Slot {
     pub target: Placement,
     pub actual: Option<Placement>,
     pub temporary: bool,
+    pub tiled: bool,
+    transition_from: Option<Placement>,
 }
 
 impl Slot {
@@ -135,6 +155,8 @@ impl Slot {
             added: false,
             actual: None,
             temporary: false,
+            tiled: false,
+            transition_from: None,
         }
     }
     pub fn add(id: String, screen: &Display) -> Self {
@@ -164,8 +186,31 @@ impl Slot {
         self.added || self.target != self.saved.placement
     }
 
+    pub fn placed(&mut self, requested: Placement, observed: Placement) -> &Placement {
+        // Windows may still report the previous monitor or maximize state.
+        // Don't rebase a maximized window's normal bounds on that old frame.
+        let pending =
+            requested.maximized != observed.maximized || requested.monitor != observed.monitor;
+        self.transition_from = pending.then(|| observed.clone());
+        self.actual.insert(if requested.maximized || pending {
+            requested
+        } else {
+            observed
+        })
+    }
+
     pub fn observe(&mut self, p: Placement) {
+        if let (Some(early), Some(expected)) = (&self.transition_from, &self.actual) {
+            let mut normal = expected.clone();
+            normal.maximized = false;
+            if &p == early || (expected.maximized && p == normal) {
+                return;
+            }
+            // A settled placement or a distinct user move ends reconciliation.
+            self.transition_from = None;
+        }
         if self.actual.as_ref() != Some(&p) && !self.temporary {
+            self.tiled = false;
             self.target = p.clone();
         }
         self.actual = Some(p);
@@ -173,7 +218,7 @@ impl Slot {
 
     pub fn capture(&self) -> (Window, View) {
         let mut w = self.saved.clone();
-        w.placement = if self.temporary {
+        w.placement = if self.temporary || self.tiled {
             self.target.clone()
         } else {
             self.actual.clone().unwrap_or_else(|| self.target.clone())

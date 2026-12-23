@@ -14,6 +14,10 @@ export function MonitorMap({ state }: { state: DisplaysState }) {
       </p>
     );
   const { windows, displays } = layout;
+  const primary = windows.find((w) => w.id === "main");
+  const sharing =
+    primary?.missing &&
+    windows.some((w) => w.id !== "main" && w.display === primary.display);
   const left = Math.min(...displays.map((d) => d.bounds.x));
   const top = Math.min(...displays.map((d) => d.bounds.y));
   const width =
@@ -90,6 +94,12 @@ export function MonitorMap({ state }: { state: DisplaysState }) {
         );
       })}
       <h3>Research windows</h3>
+      {sharing && (
+        <p>
+          Windows are temporarily sharing a display. Use Show to bring a
+          secondary window forward. Reconnecting restores the saved positions.
+        </p>
+      )}
       {windows.map((w, i) => {
         const role = w.id === "main" ? "Primary" : "Secondary " + i;
         return (
@@ -106,6 +116,14 @@ export function MonitorMap({ state }: { state: DisplaysState }) {
                 </p>
               )}
             </div>
+            {w.id !== "main" && w.display && (
+              <button
+                aria-label={"Show " + role + " · " + w.section}
+                onClick={() => void run({ action: "show", window: w.id })}
+              >
+                Show
+              </button>
+            )}
             <select
               aria-label={"Move " + role}
               value={w.display ?? ""}
