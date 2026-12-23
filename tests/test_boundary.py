@@ -55,6 +55,15 @@ def forbidden(layer, name):
     if layer == "backend.api.platform" and root in {"psycopg", "psycopg2"}:
         return True
     if layer in INNER:
+        if layer == "backend.domain" and root == "datetime":
+            # Pure date arithmetic only. The adapter supplies the actual zone rules.
+            return name not in {
+                "datetime.UTC",
+                "datetime.datetime",
+                "datetime.timedelta",
+                "datetime.timezone",
+                "datetime.tzinfo",
+            }
         if root == "concurrent":
             return name != "concurrent.futures.Future"
         return root not in INNER[layer]
@@ -136,6 +145,8 @@ def test_research_imports():
         "from subprocess import Popen",
         "from os import spawnv",
         "from backend.adapters import ledger",
+        "from zoneinfo import ZoneInfo",
+        "import tzdata",
         "from ... import workers",
         "from ...adapters.runtime import connection",
         "from pythia_api.v1 import platform_pb2",

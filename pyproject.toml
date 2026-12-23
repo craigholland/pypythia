@@ -5,7 +5,7 @@ requires-python = ">=3.15,<3.16"
 dependencies = [
  "cryptography>=46", "grpcio==1.86.1", "grpcio-tools==1.86.1", "protobuf>=7.35.1,<8",
  "psycopg[binary]>=3.3,<4", "pywin32>=311", "numpy>=2.4,<3",
- "polars>=1.35", "pyarrow>=24", "psutil>=7.2"
+ "polars>=1.35", "pyarrow>=24", "psutil>=7.2", "tzdata"
 ]
 
 [project.optional-dependencies]
