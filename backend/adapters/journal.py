@@ -2,6 +2,7 @@
 
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -13,6 +14,7 @@ from queue import Empty, Full, Queue
 from typing import ClassVar
 
 from backend.adapters.paths import control
+from backend.domain.diagnostic import WORKER_KEY
 
 RETENTION_MS = 90 * 86400 * 1000
 
@@ -46,15 +48,38 @@ class Transition:
         """Reject unsafe context before accepting the record for persistence."""
         if not re.fullmatch("[0-9a-f]{32}", self.event_id) or self.kind not in self.CODES:
             raise ValueError("Invalid event identity or kind")
-        if self.launch and not re.fullmatch("[0-9a-f]{32}", self.launch):
+        if not isinstance(self.launch, str) or (
+            self.launch and not re.fullmatch("[0-9a-f]{32}", self.launch)
+        ):
             raise ValueError("Invalid launch identity")
         if type(self.occurred_at_unix_ms) is not int or not 0 < self.occurred_at_unix_ms < 2**63:
             raise ValueError("Invalid UTC timestamp")
         if self.CODES[self.kind][0] == "worker":
-            if not re.fullmatch("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", self.worker_type):
+            if not WORKER_KEY.fullmatch(self.worker_type):
                 raise ValueError("Invalid worker key")
-        elif self.worker_type:
+        elif self.worker_type != "":
             raise ValueError("Unexpected worker context")
+
+
+@dataclass(frozen=True)
+class Position:
+    """A cursor rebased against the generation and retention floor in one read transaction."""
+
+    generation: str
+    sequence: int
+    gap: str = ""
+
+    @classmethod
+    def resume(cls, db: sqlite3.Connection, generation: str, sequence: int) -> Position:
+        """Check replacement before comparing numbers belonging to different generations."""
+        current, high, floor = db.execute("SELECT generation,high,floor FROM history").fetchone()
+        if generation != current:
+            return cls(current, floor, "replaced")
+        if sequence < 0 or sequence > high:
+            raise ValueError("Cursor outside journal range")
+        if sequence < floor:
+            return cls(current, floor, "expired")
+        return cls(current, sequence)
 
 
 class Journal:
@@ -64,6 +89,36 @@ class Journal:
         """Resolve paths under protected State without opening the journal."""
         self.path: Path = control("events.sqlite3")
         self.warning = control("history-incomplete")
+
+    def replace_damaged(self) -> Path:
+        """Replace only proven corruption under both runtime locks, keeping the original bytes."""
+        # Never classify a permissions error, hot rollback journal or lock as corruption.
+        if any(Path(str(self.path) + suffix).exists() for suffix in ("-journal", "-wal", "-shm")):
+            raise ValueError("SQLite sidecars present. Inspect the stopped journal before repair.")
+        try:
+            with closing(
+                sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.025)
+            ) as db:
+                if db.execute("PRAGMA quick_check").fetchall() == [("ok",)]:
+                    raise ValueError("Journal is healthy. Replacement refused.")
+        except sqlite3.Error as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 255 not in (
+                sqlite3.SQLITE_CORRUPT,
+                sqlite3.SQLITE_NOTADB,
+            ):
+                raise ValueError("Journal damage unconfirmed. Replacement refused.") from exc
+
+        self.mark_incomplete()
+        gap = observed("history_gap", "")
+        backup = self.path.with_suffix(f".{gap.event_id}.damaged")
+        with self.path.open("rb") as source, backup.open("xb") as target:
+            shutil.copyfileobj(source, target)
+        candidate = Journal()
+        candidate.path = backup.with_suffix(".pending")
+        if not candidate.persist((gap,), gap.occurred_at_unix_ms):
+            raise ValueError("Cannot initialize replacement. Original retained.")
+        candidate.path.replace(self.path)
+        return backup
 
     def _connect(self) -> sqlite3.Connection:
         """Limit writer lock waits and use explicit transactions for both writers."""
@@ -148,6 +203,11 @@ def utc_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def observed(kind: str, launch: str, worker_type: str = "") -> Transition:
+    """Allocate one identity at observation time, before any queueing or disk access."""
+    return Transition(secrets.token_hex(16), utc_ms(), launch, kind, worker_type)
+
+
 class Writer:
     """Enqueue without waiting for SQLite and expire history even during idle periods."""
 
@@ -182,6 +242,7 @@ class Writer:
         self.thread.join(timeout=0.25)
         if self.thread.is_alive():
             self.incomplete.set()
+            self.journal.mark_incomplete()
 
     def _run(self) -> None:
         """Retry briefly with unchanged identities and maintain retention on a monotonic timer."""

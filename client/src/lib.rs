@@ -282,14 +282,55 @@ fn validate_new_executor(health: &wire::Health, executor: &str) -> Result<()> {
     Ok(())
 }
 
+// Only expose confirmed offline identities. Missing or malformed state cannot
+// supply a confirmation, even if a caller has observed a failed health probe.
+fn confirmation(info: &Value) -> Option<Value> {
+    let item = &info["transition"];
+    let kind = match info["state"].as_str()? {
+        "failed" => "backend_failed",
+        "stopped" => "backend_stopped",
+        _ => return None,
+    };
+    let id = item["event_id"].as_str()?;
+    let at = item["occurred_at_unix_ms"].as_i64()?;
+    let launch = item["launch"].as_str()?;
+    let valid = |s: &str| {
+        s.len() == 32
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    if !valid(id)
+        || at <= 0
+        || item["kind"] != kind
+        || info["launch"] != launch
+        || !(valid(launch) || (kind == "backend_stopped" && launch.is_empty()))
+    {
+        return None;
+    }
+    Some(json!({"event_id":id, "occurred_at_unix_ms":at.to_string(), "launch":launch, "kind":kind}))
+}
+
 pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value> {
     let dir = runtime_root()?;
-    let mut info = state(&dir)?;
+    let mut result = request(&dir, action, label, executor).await?;
+    if !matches!(action, "diagnose" | "receipt")
+        && dir
+            .join("State/history-incomplete")
+            .try_exists()
+            .unwrap_or(true)
+    {
+        result["history_incomplete"] = json!(true);
+    }
+    Ok(result)
+}
+
+async fn request(dir: &Path, action: &str, label: &str, executor: &str) -> Result<Value> {
+    let mut info = state(dir)?;
     match action {
         "open" if info["state"] != "new" => {}
         "start" | "stop" | "restart" | "reset" | "open" => {
             control(action)?;
-            info = state(&dir)?;
+            info = state(dir)?;
         }
         "status" | "diagnose" | "receipt" | "gpu-on" | "gpu-off" => {}
         _ => return Err("Expected start, status, diagnose NAME [WORKER_KEY] (see status for worker_catalog), receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
@@ -302,11 +343,15 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
                 .to_owned()
                 .into());
         }
-        return Ok(json!({"state":info["state"],"reason":info["reason"]}));
+        let mut status = json!({"state":info["state"],"reason":info["reason"]});
+        if let Some(item) = confirmation(&info) {
+            status["transition"] = item;
+        }
+        return Ok(status);
     }
     let launch = info["launch"].as_str().unwrap_or_default();
     let configured = env::var("ENABLE_PYTHIA_CORE").unwrap_or_else(|_| "false".into());
-    let (mut client, mut health) = match probe(&dir).await {
+    let (mut client, mut health) = match probe(dir).await {
         Ok(pair) => pair,
         Err(err) if matches!(action, "status" | "open") => {
             return Ok(json!({"state":"unavailable","reason":format!(
@@ -324,15 +369,15 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
     if matches!(action, "diagnose" | "receipt") {
         let lookup = action == "receipt";
         let saved = if lookup {
-            read_saved(&request_path(&dir, label)?)?
+            read_saved(&request_path(dir, label)?)?
         } else {
-            if !request_path(&dir, label)?.try_exists()? {
+            if !request_path(dir, label)?.try_exists()? {
                 validate_new_executor(&health, executor)?;
             }
-            prepare(&dir, label, executor, &health.dataset)?
+            prepare(dir, label, executor, &health.dataset)?
         };
         let id = saved.submission_id.clone();
-        let request = for_launch(&dir, saved, launch)?;
+        let request = for_launch(dir, saved, launch)?;
         let reply = if lookup {
             match client.get_receipt(request).await {
                 Err(e) if e.code() == tonic::Code::Unimplemented => {
@@ -353,7 +398,7 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
             enabled: action == "gpu-on",
         };
         health = client
-            .set_gpu(for_launch(&dir, message, launch)?)
+            .set_gpu(for_launch(dir, message, launch)?)
             .await?
             .into_inner();
     }
@@ -365,6 +410,20 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmations_require_matching_terminal_state_and_bounded_fields() {
+        let mut item = json!({"event_id":"a".repeat(32), "occurred_at_unix_ms":42, "launch":"", "kind":"backend_stopped"});
+        let mut info = json!({"state":"stopped","launch":"","transition":item});
+        info["transition"]["unexpected"] = json!("private");
+        item["occurred_at_unix_ms"] = json!("42");
+        assert_eq!(confirmation(&info), Some(item));
+        info["state"] = json!("unavailable");
+        assert!(confirmation(&info).is_none());
+        info["state"] = json!("stopped");
+        info["transition"]["event_id"] = json!("invalid");
+        assert!(confirmation(&info).is_none());
+    }
 
     #[test]
     fn checks_the_deployment_not_transient_readiness() {

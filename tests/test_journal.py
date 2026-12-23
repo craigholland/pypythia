@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import pytest
 
-from backend.adapters.journal import RETENTION_MS, Journal, Transition, Writer
+from backend.adapters.journal import RETENTION_MS, Journal, Position, Transition, Writer
 
 NOW = 1_800_000_000_000
 LOSS = Transition("1" * 32, NOW, "a" * 32, "worker_lost", "arbitrary.batch")
@@ -67,6 +67,11 @@ def test_idle_retention_and_reopened_sequence(journal):
     third = replace(LOSS, event_id="3" * 32)
     assert Journal().persist((first, third), NOW + 2)
     assert snapshot(journal) == ((generation, 3, 2), [(3, third.event_id)])
+    with closing(sqlite3.connect(journal.path)) as db:
+        assert Position.resume(db, generation, 0) == Position(generation, 2, "expired")
+        assert Position.resume(db, generation, 2) == Position(generation, 2)
+        with pytest.raises(ValueError):
+            Position.resume(db, generation, 4)
 
 
 def test_contention_raises_independent_warning_and_resumes(journal):
@@ -142,3 +147,118 @@ def test_damaged_database_is_retained(journal):
 def test_reject_unsafe_details(fields):
     with pytest.raises(ValueError):
         replace(LOSS, **fields)
+
+
+def records(journal):
+    with closing(sqlite3.connect(journal.path)) as db:
+        return db.execute(
+            "SELECT event_id,occurred_at_unix_ms,launch,kind FROM events ORDER BY sequence"
+        ).fetchall()
+
+
+def test_supervisor_process_dies_after_status_before_publish(journal):
+    import subprocess
+    import sys
+
+    from backend.adapters.lifecycle import control, state
+
+    (journal.path.parent.parent / "Logs").mkdir()
+    program = """
+import os
+from backend.adapters.lifecycle import Recorder, take_lock
+from backend.adapters.journal import Writer, Journal
+
+with take_lock("supervisor"):
+    writer = Writer(Journal())
+    writer.publish = lambda item: os._exit(67)
+    Recorder(writer, {}).record("failed", "a"*32, reason="token=secret input and private path")
+"""
+    assert subprocess.run([sys.executable, "-B", "-c", program], timeout=15).returncode == 67
+    confirmed = state()["transition"]
+    assert set(confirmed) == {"event_id", "occurred_at_unix_ms", "launch", "kind"}
+    assert confirmed["kind"] == "backend_failed"
+    assert journal.persist((), int(time.time() * 1000)) and not records(journal)
+    generation = snapshot(journal)[0][0]
+    control("reset")
+    assert snapshot(journal)[0] == (generation, 2, 0)
+    failed, stopped = records(journal)
+    assert failed == tuple(
+        confirmed[k] for k in ("event_id", "occurred_at_unix_ms", "launch", "kind")
+    )
+    assert stopped[2:] == ("", "backend_stopped")
+    assert b"secret" not in journal.path.read_bytes()
+
+
+def test_replay_carries_confirmation_across_start_and_ignores_unknown_status(journal):
+    from backend.adapters.lifecycle import Recorder, state
+
+    (journal.path.parent.parent / "Logs").mkdir()
+    with closing(Writer(journal)) as writer:
+        first = Recorder(writer, {})
+        first.record("running", "1" * 32)
+        previous = state()["transition"]
+        first.record("running", "1" * 32)
+        first.record("starting", "2" * 32)
+        assert state()["transition"] == previous
+    with closing(Writer(journal)) as writer:
+        Recorder(writer, state()).record("running", "2" * 32)
+        Recorder(writer, {"transition": {**previous, "kind": "provider_ready"}})
+    assert journal.warning.exists()
+    assert [row[2:] for row in records(journal)] == [
+        ("1" * 32, "backend_started"),
+        ("2" * 32, "backend_started"),
+    ]
+
+
+def test_explicit_replacement_guards_and_rebases(journal):
+    from backend.adapters.lifecycle import control, state, take_lock, write
+
+    assert journal.persist((LOSS,), NOW)
+    old = snapshot(journal)[0][0]
+    with pytest.raises(SystemExit, match="stopped state"):
+        control("replace-journal")
+    write("state.json", {"state": "stopped", "launch": "", "transition": {}})
+    with take_lock("supervisor"), pytest.raises(SystemExit, match="Supervisor active"):
+        control("replace-journal")
+    with take_lock("backend"), pytest.raises(SystemExit, match="Backend active"):
+        control("replace-journal")
+    with pytest.raises(SystemExit, match="healthy"):
+        control("replace-journal")
+    with closing(sqlite3.connect(journal.path)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(SystemExit, match="refused"):
+            control("replace-journal")
+    assert snapshot(journal)[0] == (old, 1, 0)
+    bad = b"corrupt" * 128
+    journal.path.write_bytes(bad)
+    control("replace-journal")
+    assert journal.warning.exists() and "transition" not in state()
+    assert [p.read_bytes() for p in journal.path.parent.glob("*.damaged")] == [bad]
+    (generation, high, floor), _ = snapshot(journal)
+    assert generation != old and (high, floor) == (1, 0)
+    assert records(journal)[0][2:] == ("", "history_gap")
+    with closing(sqlite3.connect(journal.path)) as db:
+        assert Position.resume(db, old, 999) == Position(generation, 0, "replaced")
+    assert journal.persist((LOSS,), NOW)
+    assert snapshot(journal)[0] == (generation, 2, 0)
+
+
+def test_two_real_process_writers(journal):
+    import subprocess
+    import sys
+
+    program = """
+import sys,time
+from backend.adapters.journal import Journal,observed,utc_ms
+batch = tuple(observed('worker_lost', 'b'*32, sys.argv[1]) for _ in range(25))
+for _ in range(10):
+    if Journal().persist(batch,utc_ms()):
+        break
+else:
+    sys.exit(1)
+"""
+    args = [sys.executable, "-B", "-c", program]
+    with subprocess.Popen([*args, "cpu"]) as left, subprocess.Popen([*args, "custom"]) as right:
+        assert left.wait(15) == right.wait(15) == 0
+    rows = snapshot(journal)[1]
+    assert [r[0] for r in rows] == list(range(1, 51)) and len({r[1] for r in rows}) == 50

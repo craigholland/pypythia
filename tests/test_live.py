@@ -2,10 +2,12 @@
 
 import json
 import os
+import sqlite3
 import subprocess as sp
 import sys
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 import grpc
@@ -228,6 +230,24 @@ def wait_for_cpu_replacement(original, lost_pid):
     return fresh
 
 
+def journal_rows(live):
+    with closing(sqlite3.connect(live / "State/events.sqlite3")) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute("SELECT * FROM events ORDER BY sequence")]
+
+
+def verify_confirmation(live, status):
+    item = status["transition"].copy()
+    assert isinstance(item["occurred_at_unix_ms"], str)
+    item["occurred_at_unix_ms"] = int(item["occurred_at_unix_ms"])
+    assert item == json.loads((live / "State/state.json").read_text())["transition"]
+    assert item["kind"] == "backend_" + status["state"]
+    assert len(item["event_id"]) == 32 and item["occurred_at_unix_ms"] > 0
+    wait_until(lambda: any(row["event_id"] == item["event_id"] for row in journal_rows(live)))
+    (match,) = [row for row in journal_rows(live) if row["event_id"] == item["event_id"]]
+    assert {key: match[key] for key in item} == item
+
+
 def test_recovery(live):
     original = cli("start")
     supervisor = original["supervisor_pid"]
@@ -241,6 +261,16 @@ def test_recovery(live):
 
     interrupt(original["cpu_pids"][0])
     second = wait_for_cpu_replacement(original, original["cpu_pids"][0])
+
+    def transitions():
+        return [
+            row["kind"]
+            for row in journal_rows(live)
+            if row["launch"] == original["launch"] and row["component"] == "worker"
+        ]
+
+    wait_until(lambda: "worker_recovered" in transitions())
+    assert transitions()[-2:] == ["worker_lost", "worker_recovered"]
     interrupt(second["backend_pid"])
 
     def replacement():
@@ -252,7 +282,10 @@ def test_recovery(live):
     assert third["supervisor_pid"] == supervisor
     assert not psutil.pid_exists(second["cpu_pids"][0])
     assert cli("restart")["backend_pid"] != third["backend_pid"]
-    assert cli("stop")["state"] == "stopped"
+    stopped = cli("stop")
+    assert stopped["state"] == "stopped"
+    verify_confirmation(live, stopped)
+    assert not any(r["component"] == "provider" for r in journal_rows(live))
     assert webview()["state"] == "stopped"
     assert cli("status")["state"] == "stopped"
 
@@ -351,7 +384,9 @@ def test_failed_start_requires_reset(live):
         assert failed.returncode and "one to four CPU workers" in failed.stderr
     finally:
         path.write_text(original)
-    assert cli("status")["state"] == "failed"
+    failed_status = cli("status")
+    assert failed_status["state"] == "failed"
+    verify_confirmation(live, failed_status)
     assert sp.run([BIN, "start"], capture_output=True, timeout=10).returncode
     assert cli("reset")["state"] == "stopped"
     assert cli("start")["state"] == "running"
@@ -481,6 +516,35 @@ def test_incompatible_server_gets_no_mutations(live):
         finally:
             server.stop(0).wait()
             write("state.json", dict(state="stopped", launch="test"))
+
+
+def test_busy_then_damaged_history_allows_work_recovery_and_stop(live):
+    cli("start")
+    cli("stop")
+    path = live / "State/events.sqlite3"
+    with closing(sqlite3.connect(path)) as busy:
+        busy.execute("BEGIN EXCLUSIVE")
+        running = cli("start")
+        assert running["state"] == "running"
+        wait_until(lambda: cli("status").get("history_incomplete"))
+        first = cli("diagnose", "historybusy")
+        assert cli("restart")["backend_pid"] != running["backend_pid"]
+        stopped = cli("stop")
+        assert stopped["state"] == "stopped" and stopped["history_incomplete"]
+    cli("start")
+    cli("stop")
+    assert sum(r["event_id"] == stopped["transition"]["event_id"] for r in journal_rows(live)) == 1
+    bad = b"deliberate-damage" * 128
+    path.write_bytes(bad)
+    assert cli("start")["state"] == "running"
+    assert cli("receipt", "historybusy") == first
+    assert cli("stop")["history_incomplete"]
+    assert path.read_bytes() == bad
+    sp.run([sys.executable, "-m", "backend.lifecycle", "replace-journal"], check=True, timeout=10)
+    assert [r["kind"] for r in journal_rows(live)] == ["history_gap"]
+    assert cli("start")["history_incomplete"]
+    assert cli("receipt", "historybusy") == first
+    verify_confirmation(live, cli("stop"))
 
 
 def test_failed_teardown_drains_test_runtime(live):

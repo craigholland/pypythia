@@ -165,3 +165,17 @@ def test_failed_windows_relaunch_consumes_only_provider_budget(provider, monkeyp
     disconnect(host, clock)
     assert host.attempts == 1 and host.ready_since is None and host.active is None
     assert host.next_retry == clock.now + 2
+
+
+def test_provider_observations_follow_transitions_only(provider):
+    host, clock, _ = provider
+    observed = []
+    host.observe = lambda event, worker: observed.append((event, worker))
+    host.start()
+    host.poll()
+    for _ in range(4):
+        disconnect(host, clock)
+    host.poll()
+    assert observed == [("provider_ready", ""), ("provider_lost", "")] * 4 + [
+        ("provider_unavailable", "")
+    ]

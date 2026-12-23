@@ -5,8 +5,11 @@ import secrets
 import subprocess as sp
 import sys
 import time
+from contextlib import closing
+from dataclasses import asdict
 
 from backend.adapters import paths
+from backend.adapters.journal import Journal, Transition, Writer, observed
 from backend.adapters.native import take_lock
 from backend.adapters.runtime import HERE, event, read, write
 
@@ -31,10 +34,51 @@ def action(launch: str):
     return None
 
 
-def record(status, launch, **extra):
-    """Publish the supervisor state and append matching lifecycle telemetry."""
-    write("state.json", dict(state=status, launch=launch, supervisor=os.getpid(), **extra))
-    event(status, **extra)
+class Recorder:
+    """Keep the latest confirmed lifecycle observation recoverable from supervisor state."""
+
+    KINDS = {
+        "running": "backend_started",
+        "recovering": "backend_recovering",
+        "failed": "backend_failed",
+        "stopped": "backend_stopped",
+    }
+
+    def __init__(self, writer: Writer, previous: dict):
+        """Replay the last confirmation in case termination preceded the SQLite commit."""
+        self.writer = writer
+        self.last: Transition | None = None
+        if "transition" in previous:
+            try:
+                item = Transition(**previous["transition"])
+                if item.kind not in self.KINDS.values() or (
+                    previous.get("state") != "starting"
+                    and (
+                        self.KINDS.get(previous.get("state", "")) != item.kind
+                        or previous.get("launch") != item.launch
+                    )
+                ):
+                    raise ValueError("Unexpected confirmation")
+            except ValueError, TypeError:
+                writer.incomplete.set()
+            else:
+                self.last = item
+                self.writer.publish(item)
+
+    def record(self, status: str, launch: str, **extra):
+        """Flush the stable identity first. Starting carries the prior confirmation forward."""
+        kind = self.KINDS.get(status)
+        changed = not self.last or (self.last.kind, self.last.launch) != (kind, launch)
+        if kind and changed:
+            self.last = observed(kind, launch)
+        if self.last:
+            confirmation = asdict(self.last)
+            del confirmation["worker_type"]
+            extra["transition"] = confirmation
+        write("state.json", dict(state=status, launch=launch, supervisor=os.getpid(), **extra))
+        if kind and changed and self.last:
+            self.writer.publish(self.last)
+        event(status, **extra)
 
 
 def supervise(explicit, expected_launch=None):
@@ -47,7 +91,13 @@ def supervise(explicit, expected_launch=None):
         return  # Delayed start command from before a subsequent operator stop.
     if previous["state"] != "new" and not (explicit and previous["state"] == "stopped"):
         return
-    failures = previous.get("failures", [])
+    with closing(Writer(Journal())) as writer:
+        run_launches(Recorder(writer, previous), previous.get("failures", []))
+
+
+def run_launches(recorder: Recorder, failures: list[float]):
+    """Own successive launch attempts until a confirmed stop or permanent failure."""
+    record = recorder.record
     while True:
         launch = secrets.token_hex(16)
         record("starting", launch, failures=failures)
@@ -63,7 +113,7 @@ def supervise(explicit, expected_launch=None):
         except OSError as exc:
             code, detail = 78, f"Backend launch failed: {exc}"
         else:
-            code, detail = watch(proc, launch, failures)
+            code, detail = watch(proc, launch, failures, recorder)
         requested = action(launch)
         if requested == "restart":
             continue
@@ -88,7 +138,7 @@ def supervise(explicit, expected_launch=None):
             return
 
 
-def watch(proc, launch, failures):
+def watch(proc, launch, failures, recorder: Recorder):
     """Track readiness and stop deadlines, returning the child exit code and failure detail."""
     start = time.monotonic()
     ready_at = deadline = None
@@ -103,14 +153,14 @@ def watch(proc, launch, failures):
         elif ready_at is None:
             if paths.control("ready.json").exists() and read("ready.json")["launch"] == launch:
                 ready_at = now
-                record("running", launch, failures=failures)
+                recorder.record("running", launch, failures=failures)
             elif now - start >= READY_TIMEOUT:
                 timeout = True
                 terminate_backend(proc, launch)
         elif failures and now - ready_at >= STABLE_SECONDS:
             # Only continuously ready time earns a fresh budget. Outages never do.
             failures.clear()
-            record("running", launch, failures=failures)
+            recorder.record("running", launch, failures=failures)
         time.sleep(0.1)
     code = proc.wait()
     detail = f"Readiness timeout after {READY_TIMEOUT}s" if timeout else f"Backend exit {code}"
@@ -156,13 +206,38 @@ def repair(cmd, current):
         raise SystemExit(STALE if current["state"] in ACTIVE else "Nothing to repair")
     with backend:
         failures = [] if current["state"] == "failed" else current.get("failures", [])
-        record("stopped", "", failures=failures)
+        with closing(Writer(Journal())) as writer:
+            Recorder(writer, current).record("stopped", "", failures=failures)
+
+
+def replace_journal(current: dict):
+    """Require confirmed inactivity and exclusive ownership before journal replacement."""
+    owner = take_lock("supervisor")
+    if not owner:
+        raise SystemExit("Supervisor active. Stop before journal replacement.")
+    with owner:
+        backend = take_lock("backend")
+        if not backend:
+            raise SystemExit("Backend active. Stop before journal replacement.")
+        with backend:
+            if state() != current or current["state"] != "stopped":
+                raise SystemExit("Confirm stopped state before journal replacement.")
+            try:
+                backup = Journal().replace_damaged()
+            except (ValueError, OSError) as exc:
+                raise SystemExit(str(exc)) from exc
+            # An old confirmation belongs to the archived generation.
+            current.pop("transition", None)
+            write("state.json", current)
+            print(f"Replaced damaged journal. Retained {backup.name}. History incomplete.")
 
 
 def control(cmd):
     """Route explicit operator intent to the live supervisor or repair an idle runtime."""
     current = state()
     status = current["state"]
+    if cmd == "replace-journal":
+        return replace_journal(current)
     if cmd == "reset" or status in ACTIVE:
         owner = take_lock("supervisor")
         if owner:
