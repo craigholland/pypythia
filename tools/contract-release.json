@@ -1,0 +1,22 @@
+{
+  "version": "1.0.0",
+  "sha256": "ccc2f455d2b70086c874600e53506d883fc5ed9e26ed0b0fb0e0536608de463e",
+  "files": {
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "contracts/fixtures/health-mixed.json": "28e31fc87869bddc07e7d430cb7408e8cf2a9b5d94a2eb7464a500a09bce893a",
+    "contracts/fixtures/runtime-events.json": "93f69f6c634becf3ea6cbe0be63af5602626698870c68ed60a56b6baf63f9dfb",
+    "contracts/proto/pythia_api/v1/launch.proto": "a92dacdbea7f141a2cc9679d2b5cc75814b00fb56d86fe2daaac681d18f6a59a",
+    "contracts/proto/pythia_api/v1/platform.proto": "538d0296fad214598a939fd1d8405737048356b1028b66716e0a211f7a402eeb",
+    "contracts/proto/pythia_api/v1/worker.proto": "0432466b62d8249cfde3aa834403b2ed0073287ec8c3bc52ee94d81938e85da9",
+    "v1/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "v1/launch_pb2.py": "4b1f6d6d4a2d376eec5e609e4c7b082fa589e8294104e1999c4c3efb23219bff",
+    "v1/launch_pb2.pyi": "0161012485b3a8a15d81afe32d5228f4633cfb2b65b2967e1d34c1ea76971972",
+    "v1/launch_pb2_grpc.py": "03a49ac3c00fac332e6489bbb6cf0fa6d0b6bb090cddd97dbdcd01970c7559f9",
+    "v1/platform_pb2.py": "3735ca49157e5b54764edcc5056f171d26bb0a607919dcc876862b4b7788f47c",
+    "v1/platform_pb2.pyi": "fc55442c690a099c29fba314add7d843093edf4dcd67471e358af2622195f763",
+    "v1/platform_pb2_grpc.py": "4fcc9dff9e227ab37bb8f6af78c875ab6f220ec8e5ae33aa68c245076a22ee78",
+    "v1/worker_pb2.py": "02229b6b0d4782645e8bbe60e065929830c2945009e4161cc297310ab5525d4e",
+    "v1/worker_pb2.pyi": "2a5790502dde5655b92e2b1919cef2c897964550be2c8724fcc289ad6c0e09fa",
+    "v1/worker_pb2_grpc.py": "f71cb139ee1019236ef2c577184f0706524fe55db1a27bb3ffc2e12d527b325f"
+  }
+}

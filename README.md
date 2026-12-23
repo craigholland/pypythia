@@ -15,10 +15,10 @@ uv 0.10.10 and Rust 1.93.0. Use a shell with no active virtual environment.
 pwsh -NoProfile -File .\tools\check.ps1
 ```
 
-This installs the locked CPU dependencies in `.venv`, generates the Python API,
+This installs locked CPU dependencies in `.venv`, verifies the contract package,
 checks types and formatting, builds the Vite bundle and both Rust clients, and runs
-the CPU tests without live services. Cargo generates its own bindings. After a schema edit, run
-`.venv\Scripts\python.exe tools\generate.py` and rebuild the Rust workspace.
+the CPU tests without live services. Cargo generates its Rust bindings from the
+verified schemas. Python uses the installed `pythia_api.v1` modules directly.
 After UI edits, run `npm --prefix frontend run build` before
 `cargo build --workspace --locked`. Development executables refer to this checkout.
 Rebuild after moving it.
@@ -39,6 +39,39 @@ for every push in this clone, first check for existing hooks and then use
 `git config --local core.hooksPath .githooks`. Undo with
 `git config --local --unset core.hooksPath`. Never run unreviewed code
 from outside contributors on a machine holding sensitive data.
+
+### Shared contract package
+
+The [1.0.0 release](https://github.com/craigholland/pypythia-grpc/releases/tag/1.0.0)
+supplies all three v1 schemas, both synthetic fixtures and the Python bindings.
+The annotated tag resolves to `1493f3543ddb2a341a151f4e0e86f2fa0c851833`.
+The wheel `pypythia_grpc-1.0.0-py3-none-any.whl` has SHA-256
+`ccc2f455d2b70086c874600e53506d883fc5ed9e26ed0b0fb0e0536608de463e`.
+The application installs the `grpc` extra from the pinned public URL. It needs
+no sibling repository or Python protocol compiler.
+
+The first check in a clean checkout installs the release using `uv.lock`.
+For a clean offline retest, use a second fresh clone with the same caches and
+run `pwsh -NoProfile -File .\tools\check.ps1 -Offline`. For a package-only
+check in a prepared shell, run these commands from the checkout root.
+
+```powershell
+uv sync --locked --offline --python 3.15 --no-python-downloads --link-mode copy
+.\.venv\Scripts\python.exe -I -B tools\contracts.py --prepare
+```
+
+`tools/contract-release.json` records the reviewed wheel digest and SHA-256
+of every file under its `pythia_api/` directory. The verifier checks the
+pin and installed bytes without importing those modules. It creates the
+ignored `contracts/` tree only when absent. The shared Rust client build and
+the frontend test and build commands check the same files before use.
+Run the verifier without `--prepare` for a read-only comparison.
+
+When upgrading an older checkout, move any locally generated `pythia_api/`
+aside. Preserve any edits before moving a stale `contracts/` directory aside.
+Rerun the check to recreate it. If installed files differ, rebuild the
+affected environment from a trusted cache or the verified release. Never
+change the expected hashes to match an unexplained difference.
 
 ## Run a local diagnostic
 
@@ -368,8 +401,8 @@ The CLI and desktop check the API major, launch and `ENABLE_PYTHIA_CORE`
 before looking up a receipt, submitting a diagnostic or changing GPU state.
 A temporary provider outage in a matching deployment still allows ordinary CPU
 diagnostics.
-Regenerate the bindings and rebuild both clients together after the v1 launch
-field change. Both mutation RPCs now require the current health response's
+Rebuild both clients together after a contract package change.
+Both mutation RPCs require the current health response's
 `launch` in `x-pythia-launch` metadata. A replacement backend rejects an old
 request until the client reconnects and verifies the new launch.
 
@@ -417,7 +450,9 @@ test processes and stop the cluster. Run in a normal interactive Windows session
 that permits child processes to detach. Live checks also work with `-Offline`.
 
 For an optional CUDA 12.x installation, prepare a separate GPU environment before
-starting the backend. The CPU build has no CuPy requirement.
+starting the backend. Refresh it from the same lock on each contract upgrade.
+The GPU check verifies its installed bindings as well. The CPU build has no
+CuPy requirement.
 
 ```powershell
 $gpu = Join-Path $env:LOCALAPPDATA 'PyPythia\gpu-env'
@@ -440,7 +475,7 @@ and tests need no external provider configuration.
 
 - `frontend/` contains the React research shell, Grafloria diagnostics and Tauri host.
   `cli/` and Tauri use `client/` for request persistence and authenticated gRPC.
-- `contracts/proto/` defines the v1 API. `backend/server.py` wires up one
+- `contracts/proto/` holds verified copies of the released v1 API. `backend/server.py` wires up one
   backend process. Within it, `backend/api/` authenticates gRPC calls and
   translates requests and responses. `backend/research_engine/` coordinates
   diagnostic submissions, durable replay and status via injected capabilities.

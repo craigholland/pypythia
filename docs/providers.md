@@ -6,11 +6,10 @@ ledger. Leave `ENABLE_PYTHIA_CORE=false` for a standalone installation.
 
 ## Prepare an installation
 
-1. Generate the bindings with `.venv\Scripts\python.exe tools\generate.py`.
-   Install `pythia_api.v1.launch_pb2`, `pythia_api.v1.platform_pb2` and
-   `pythia_api.v1.platform_pb2_grpc` in the provider environment along with
-   compatible protobuf and gRPC runtimes. Workers use `pythia_api.v1.worker_pb2`.
-   Other implementations can generate from the [v1 schemas](../contracts/proto/pythia_api/v1).
+1. Pin the same [verified contract wheel](../README.md#shared-contract-package)
+   in each independent Python environment. Install the `grpc` extra for the provider.
+   Workers can use `pythia_api.v1.worker_pb2` with the base package alone.
+   Other implementations can generate from the [released v1 schemas](https://github.com/craigholland/pypythia-grpc/tree/1493f3543ddb2a341a151f4e0e86f2fa0c851833/contracts/proto/pythia_api/v1).
 2. Have the operator apply the [provider and worker settings](workers.md#configure-a-host).
    The backend reads a stable identity, command, working directory and worker
    specifications at startup. A provider cannot register itself.

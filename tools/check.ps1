@@ -17,9 +17,12 @@ if ($Offline) {
 
 Push-Location -LiteralPath "$PSScriptRoot\.."
 try {
+    $bootstrap = uv python find --offline --no-python-downloads 3.15
+    & $bootstrap -I -B tools/contracts.py --lock-only
     uv sync --locked --python 3.15 --no-python-downloads --link-mode copy
     $python = '.\.venv\Scripts\python.exe'
-    & $python tools/generate.py
+    & $python -I -B tools/contracts.py --prepare
+    if ($Gpu) { & $env:PYPYTHIA_GPU_PYTHON -I -B tools/contracts.py }
     & $python -m ruff check backend tests tools
     & $python -m ruff check --select D --config 'lint.pydocstyle.convention="google"' backend tools
     & $python -m ruff format --check backend tests tools
