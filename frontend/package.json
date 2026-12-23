@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "contracts": "..\\.venv\\Scripts\\python.exe -I -B ..\\tools\\contracts.py",
+    "prebuild": "npm run contracts",
     "build": "tsc --noEmit && vite build",
+    "pretest": "npm run contracts",
     "test": "vitest run",
     "lint": "eslint src",
     "format": "prettier --write src"

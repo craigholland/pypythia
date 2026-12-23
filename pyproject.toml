@@ -3,7 +3,7 @@ name = "pypythia"
 version = "0.3.0"
 requires-python = ">=3.15,<3.16"
 dependencies = [
- "cryptography>=46", "grpcio==1.86.1", "grpcio-tools==1.86.1", "protobuf>=7.35.1,<8",
+ "cryptography>=46", "grpcio==1.86.1", "pypythia-grpc[grpc]==1.0.0", "protobuf>=7.35.1,<8",
  "psycopg[binary]>=3.3,<4", "pywin32>=311", "numpy>=2.4,<3",
  "polars>=1.35", "pyarrow>=24", "psutil>=7.2", "tzdata"
 ]
@@ -16,6 +16,9 @@ dev = ["pytest>=9", "ruff>=0.15", "mypy>=1.19"]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+pypythia-grpc = { url = "https://github.com/craigholland/pypythia-grpc/releases/download/1.0.0/pypythia_grpc-1.0.0-py3-none-any.whl" }
 
 [tool.ruff]
 extend-exclude = ["pythia_api", "prototype", "frontend", "target"]
@@ -30,7 +33,11 @@ known-first-party = ["backend", "pythia_api"]
 [tool.mypy]
 ignore_missing_imports = true
 check_untyped_defs = true
-exclude = ["pythia_api/"]
+
+# The 1.0.0 wheel ships .pyi bindings without a py.typed marker.
+[[tool.mypy.overrides]]
+module = "pythia_api.*"
+follow_untyped_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

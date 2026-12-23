@@ -28,10 +28,6 @@ pytestmark = pytest.mark.skipif(
 def install_provider(root, monkeypatch):
     fixtures = Path(__file__).parent / "fixtures"
     shutil.copytree(fixtures / "sample_service", root / "sample_service")
-    for name in ("platform_pb2.py", "platform_pb2_grpc.py", "launch_pb2.py"):
-        binding = Path("pythia_api/v1") / name
-        (root / binding.parent).mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(binding, root / binding)
 
 
 def configure(runtime, tmp_path, monkeypatch):
@@ -55,9 +51,7 @@ def configure(runtime, tmp_path, monkeypatch):
     )
     exe = env / "Scripts/python.exe"
     module = env / "Lib/site-packages/synthetic_checksum.py"
-    binding = Path("pythia_api/v1/worker_pb2.py")
-    (module.parent / binding.parent).mkdir(parents=True)
-    shutil.copyfile(binding, module.parent / binding)
+    sp.run([exe, "-I", "-B", "tools/contracts.py"], check=True, timeout=15)
     script = Path(__file__).with_name("synthetic_worker.py").resolve()
     module.write_text("def total(values): return int(values.sum()) + 17\n")
     assert importlib.util.find_spec("synthetic_checksum") is None

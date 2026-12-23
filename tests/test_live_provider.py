@@ -233,11 +233,9 @@ def test_gpu_round_trip(tmp_path, monkeypatch):
         configure(runtime, tmp_path, monkeypatch)
         root = tmp_path / "provider"
         (root / "gpu").touch()
-        # Keep the shared CUDA installation immutable. Stage this peer beside its bindings.
+        # Stage the synthetic peer only. Its CUDA interpreter owns the locked bindings.
         worker = tmp_path / "cuda"
-        binding = Path("pythia_api/v1/worker_pb2.py")
-        (worker / binding.parent).mkdir(parents=True)
-        shutil.copyfile(binding, worker / binding)
+        worker.mkdir()
         script = worker / "synthetic_worker.py"
         shutil.copyfile(Path(__file__).with_name(script.name), script)
         (worker / "synthetic_checksum.py").write_text(
