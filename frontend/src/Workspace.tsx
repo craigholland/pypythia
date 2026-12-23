@@ -11,7 +11,7 @@ import { Icon } from "./Icon";
 import { Pending, Research } from "./Research";
 import {
   sections,
-  useProfile,
+  type useProfile,
   type Section,
   type Preferences,
 } from "./profile";
@@ -73,18 +73,15 @@ function TitleBar({
   primary,
   section,
   navigate,
-  flush,
   open,
 }: {
   primary: boolean;
   section: Section;
   navigate: (section: Section) => void;
-  flush: () => Promise<boolean>;
   open: (name: DialogName) => void;
 }) {
   const [failure, setFailure] = useState("");
-  async function control(action: "minimize" | "toggleMaximize" | "close") {
-    if (action === "close") await flush();
+  function control(action: "minimize" | "toggleMaximize" | "close") {
     void getCurrentWindow()
       [action]()
       .catch((e) => setFailure(String(e)));
@@ -208,13 +205,15 @@ function Panel({
 export function Workspace({
   primary,
   snapshot,
+  profile,
   children,
 }: {
   primary: boolean;
   snapshot: Observation;
+  profile: ReturnType<typeof useProfile>;
   children: ReactNode;
 }) {
-  const { state, commit, navigate: remember, flush } = useProfile();
+  const { state, commit, navigate: remember } = profile;
   const [busy, setBusy] = useState(false);
   const [panel, open] = useState<DialogName | null>(null);
   const [focused, focus] = useState(false);
@@ -267,7 +266,6 @@ export function Workspace({
         primary={primary}
         section={active}
         navigate={navigate}
-        flush={flush}
         open={open}
       />
       {state.warning && !panel && (
@@ -308,6 +306,12 @@ export function Workspace({
       )}
       {panel && (
         <Panel name={panel} busy={busy} close={() => open(null)}>
+          {state.warning &&
+            (panel === "Runtime Diagnostics" || panel === "Notifications") && (
+              <div className="attention" role="alert">
+                {state.warning}
+              </div>
+            )}
           {panel === "Runtime Diagnostics" ? (
             children
           ) : panel === "Settings" || panel === "Displays" ? (

@@ -37,6 +37,12 @@ receipts. Deleting just the current JSON may recover the previous copy.
 
 ## Recovery
 
+Title-bar Close, Alt+F4 and Windows close requests wait for queued edits,
+including navigation and chart selections made while a save is finishing.
+If saving fails, the window stays open with a warning. Retry the edit or
+close again to discard the unsaved change. Closing leaves the backend running.
+Force-quitting the process can interrupt a pending save.
+
 A single native writer serializes edits. Another desktop instance can view
 the profile and shows a warning if it cannot save. Close the other instance
 and reopen to obtain write access. If a save fails, keep the edited dialog

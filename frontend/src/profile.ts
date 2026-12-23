@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 
 export const sections = [
@@ -96,9 +97,60 @@ async function request(change: Edit | { action: "load" }) {
 export function useProfile() {
   const [state, set] = useState<Profile>();
   const pending = useRef(Promise.resolve(true));
+  const navigationFailure = useRef<string | null>(null);
   const revision = useRef(0);
+  const destroying = useRef(false);
+  const [guard, setGuard] = useState<"starting" | "ready" | "failed">(
+    "starting",
+  );
   useEffect(() => {
     let active = true;
+    let draining = false;
+    let failed: Promise<boolean> | undefined;
+    const window = getCurrentWindow();
+    function warn(warning: string) {
+      set((previous) => ({ ...(previous ?? initial), warning }));
+    }
+    const registration = window.onCloseRequested(async (event) => {
+      // Even a retired listener must cancel Tauri's implicit destroy.
+      event.preventDefault();
+      if (!active || draining || destroying.current) return;
+      draining = true;
+      try {
+        while (active) {
+          const tail = pending.current;
+          const saved = await tail;
+          if (!active) return;
+          if (tail !== pending.current) continue;
+          if (
+            (!saved || navigationFailure.current !== null) &&
+            failed !== tail
+          ) {
+            failed = tail;
+            warn(
+              "Changes could not be saved. Retry your edit or close again to leave without saving.",
+            );
+            return;
+          }
+          destroying.current = true;
+          await window.destroy();
+          return;
+        }
+      } catch {
+        destroying.current = false;
+        if (active) warn("Could not close this window. Try again.");
+      } finally {
+        draining = false;
+      }
+    });
+    void registration.then(
+      () => {
+        if (active) setGuard("ready");
+      },
+      () => {
+        if (active) setGuard("failed");
+      },
+    );
     void request({ action: "load" }).then(
       (snapshot) => {
         if (active) set(snapshot);
@@ -110,23 +162,35 @@ export function useProfile() {
     return () => {
       active = false;
       revision.current++;
+      void registration
+        .then(
+          (unlisten) => unlisten(),
+          () => {},
+        )
+        .catch(console.error);
     };
   }, []);
 
   function commit(change: Edit) {
+    if (destroying.current || guard !== "ready") return Promise.resolve(false);
     const id = ++revision.current;
     // Serialize writes per window. A slow acknowledgement cannot undo a newer click.
     const result = pending.current.then(async () => {
       try {
         const next = await request(change);
+        // A preference write leaves the session untouched, including failed navigation.
+        if (change.action !== "preferences") navigationFailure.current = null;
+        const warning = navigationFailure.current ?? next.warning;
         if (id === revision.current)
           set((previous) =>
             change.action === "preferences" && previous
-              ? { ...next, view: previous.view }
+              ? { ...next, view: previous.view, warning }
               : next,
           );
         return true;
       } catch (error) {
+        if (change.action === "navigate")
+          navigationFailure.current = String(error);
         if (id === revision.current)
           set((previous) => ({
             ...(previous ?? initial),
@@ -140,8 +204,9 @@ export function useProfile() {
   }
 
   function navigate(view: View) {
+    if (destroying.current || guard !== "ready") return;
     set((previous) => previous && { ...previous, view });
     void commit({ action: "navigate", view });
   }
-  return { state, commit, navigate, flush: () => pending.current };
+  return { state, commit, navigate, guard };
 }

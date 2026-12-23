@@ -11,8 +11,25 @@ const controls = vi.hoisted(() => ({
   minimize: vi.fn(),
   toggleMaximize: vi.fn(),
   close: vi.fn(),
+  destroy: vi.fn(),
 }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => controls }));
+type CloseHandler = (event: { preventDefault: () => void }) => void;
+const listeners = new Set<CloseHandler>();
+const onCloseRequested =
+  vi.fn<(handler: CloseHandler) => Promise<() => void>>();
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ ...controls, onCloseRequested }),
+}));
+
+// Tauri destroys a window automatically if a listener does not cancel the event.
+function nativeClose() {
+  expect(listeners.size).toBe(1);
+  for (const handler of listeners) {
+    const preventDefault = vi.fn();
+    handler({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+  }
+}
 vi.mock("@grafloria/react", () => ({ GrafloriaFlow: () => null }));
 let nextId = 0;
 vi.mock("@tauri-apps/api/core", () => ({
@@ -88,6 +105,13 @@ beforeEach(() => {
   };
   for (const control of Object.values(controls))
     control.mockReset().mockResolvedValue(undefined);
+  onCloseRequested.mockReset().mockImplementation(async (handler) => {
+    listeners.add(handler);
+    return () => {
+      listeners.delete(handler);
+    };
+  });
+  controls.close.mockImplementation(async () => nativeClose());
   invoke.mockReset().mockImplementation(async (cmd, args) => {
     if (cmd === "desktop_profile") return desktop(args.change);
     if (cmd === "subscribe") {
@@ -108,6 +132,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   expect(observers.size).toBe(0);
+  expect(listeners.size).toBe(0);
   expect(
     invoke.mock.calls
       .map(([cmd]) => cmd)
@@ -385,23 +410,147 @@ test("settings preview, failed commit, Apply, Cancel and OK never restart the ba
   ).toHaveLength(3);
 });
 
-test("a delayed session write cannot rewind the next selection or race close", async () => {
+test.each(["title bar", "Windows"])(
+  "%s close waits for the whole queue, including edits during the drain",
+  async (route) => {
+    const main = await mount();
+    let resolve!: (value: unknown) => void;
+    desktop.mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    await click(button(main, "Markets"));
+    await click(button(main, "Select Daily"));
+    if (route === "title bar") await click(button(main, "Close window"));
+    else nativeClose();
+    nativeClose();
+    expect(controls.destroy).not.toHaveBeenCalled();
+    await click(button(main, "Results"));
+    let finish!: (value: unknown) => void;
+    desktop.mockImplementationOnce(async (change) => ({
+      ...defaults,
+      ...change,
+    }));
+    desktop.mockReturnValueOnce(
+      new Promise((r) => {
+        finish = r;
+      }),
+    );
+    await act(async () =>
+      resolve({ ...defaults, view: { section: "Markets", timeframe: null } }),
+    );
+    expect(main.querySelector("[aria-current]")?.textContent).toBe("Results");
+    expect(controls.destroy).not.toHaveBeenCalled();
+    expect(desktop).toHaveBeenCalledWith({
+      action: "navigate",
+      view: { section: "Markets", timeframe: "1D" },
+    });
+    const view = { section: "Results", timeframe: "1D" };
+    expect(desktop).toHaveBeenLastCalledWith({ action: "navigate", view });
+    await act(async () => {
+      finish({ ...defaults, view });
+    });
+    nativeClose();
+    expect(controls.destroy).toHaveBeenCalledOnce();
+    expect(controls.close).toHaveBeenCalledTimes(route === "title bar" ? 1 : 0);
+  },
+);
+
+test("failed navigation stays visible across preferences and requires another close", async () => {
   const main = await mount();
-  let resolve!: (value: unknown) => void;
+  desktop.mockRejectedValueOnce("Disk unavailable");
+  await click(button(main, "Results"));
+  await click(button(main, "Settings"));
+  const dialog = main.querySelector("dialog")!;
+  await click(button(dialog, "Date & Time"));
+  await act(async () => dialog.querySelector("input")!.click());
+  await click(button(dialog, "OK"));
+  expect(desktop).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "preferences" }),
+  );
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "Disk unavailable",
+  );
+  await act(async () => nativeClose());
+  expect(controls.destroy).not.toHaveBeenCalled();
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "close again",
+  );
+  expect(main.querySelector("[aria-current]")?.textContent).toBe("Results");
+  await act(async () => nativeClose());
+  expect(controls.destroy).toHaveBeenCalledOnce();
+});
+
+test("a failed write during close and a failed destroy can both be retried", async () => {
+  const main = await mount();
+  let reject!: () => void;
   desktop.mockReturnValueOnce(
-    new Promise((r) => {
-      resolve = r;
+    new Promise((_, fail) => {
+      reject = () => fail("Busy");
     }),
   );
   await click(button(main, "Markets"));
-  await click(button(main, "Results"));
-  await click(button(main, "Close window"));
-  expect(controls.close).not.toHaveBeenCalled();
-  await act(async () =>
-    resolve({ ...defaults, view: { section: "Markets", timeframe: null } }),
+  nativeClose();
+  nativeClose();
+  await act(async () => reject());
+  expect(controls.destroy).not.toHaveBeenCalled();
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "close again",
   );
-  expect(main.querySelector("[aria-current]")?.textContent).toBe("Results");
-  expect(controls.close).toHaveBeenCalledOnce();
+  await click(button(main, "Results"));
+  controls.destroy.mockRejectedValueOnce("Busy");
+  await act(async () => nativeClose());
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "Could not close",
+  );
+  await click(button(main, "Overview"));
+  expect(desktop).toHaveBeenLastCalledWith({
+    action: "navigate",
+    view: defaults.view,
+  });
+  await act(async () => nativeClose());
+  expect(controls.destroy).toHaveBeenCalledTimes(2);
+});
+
+test("a retired StrictMode listener cancels implicit destruction and unregisters even if late", async () => {
+  let register!: (unlisten: () => void) => void;
+  onCloseRequested.mockReturnValueOnce(
+    new Promise((resolve) => {
+      register = resolve;
+    }),
+  );
+  const main = await mount();
+  const preventDefault = vi.fn();
+  onCloseRequested.mock.calls[0][0]({ preventDefault });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  const unlisten = vi.fn();
+  await act(async () => register(unlisten));
+  expect(unlisten).toHaveBeenCalledOnce();
+  let finish!: (value: unknown) => void;
+  desktop.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await click(button(main, "Markets"));
+  nativeClose();
+  await act(async () => roots.get(main)!.unmount());
+  roots.delete(main);
+  main.remove();
+  await act(async () => finish(defaults));
+  expect(controls.destroy).not.toHaveBeenCalled();
+});
+
+test("listener failure blocks edits before any window can lose its pending queue", async () => {
+  onCloseRequested.mockRejectedValue("Unavailable");
+  const main = await mount();
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "close handling",
+  );
+  expect(main.querySelector("nav")).toBeNull();
+  expect(button(main, "Retry")).toBeTruthy();
+  expect(observers.size).toBe(0);
 });
 
 test("typed boundary rejects malformed native state", async () => {
