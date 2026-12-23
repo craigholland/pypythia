@@ -201,6 +201,9 @@ def test_scoped_credentials(deployment):
     data = captured[-1]
     assert data.instance != first.instance and data.launch == first.launch
     assert data.provider_certificate != data.backend_certificate
+    for name in ("provider_certificate", "provider_key", "capability_token", "submission_token"):
+        if getattr(first, name) == getattr(data, name):
+            pytest.fail(f"Provider reused {name} across sessions")
     engine = Mock()
     engine.submit.return_value = Receipt(1, 2, 3)
 

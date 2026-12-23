@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import grpc
 
-from backend.adapters.database import tls_identity
+from backend.adapters.loopback import tls_identity
 from backend.adapters.paths import credential
 from backend.adapters.rpc import MAJOR, channel
 from backend.adapters.runtime import read

@@ -12,10 +12,13 @@ import pytest
 def supervisor(monkeypatch, tmp_path):
     monkeypatch.setenv("PYPYTHIA_HOME", str(tmp_path))
     from backend.adapters import lifecycle as lc
+    from backend.adapters.database import credentials, protect
 
-    for folder in ("State", "Logs"):
+    for folder in ("State", "Logs", "Credentials"):
         (tmp_path / "Runtime" / folder).mkdir(parents=True)
 
+    protect(tmp_path / "Runtime" / "Credentials")
+    credentials()
     now = 0.0
     launches = []
 
@@ -138,3 +141,112 @@ def test_stop_abandoned_launch(supervisor):
     assert lc.action("abandoned") == "stop"
     lc.control("open")
     assert lc.state()["state"] == "stopped"
+
+
+def test_renewal_preserves_existing_crash_budget(supervisor, monkeypatch):
+    from datetime import timedelta
+
+    lc, simulate, launches = supervisor
+    now = lc.utc_now()
+    monkeypatch.setattr(
+        lc, "utc_now", lambda: now + timedelta(days=12 if len(launches) >= 2 else 0)
+    )
+    state = simulate(FAIL, (1, True, None), STOP)
+    assert len(launches) == 3 and len(state["failures"]) == 1
+    assert state["state"] == "stopped"
+
+
+@pytest.mark.parametrize("first", ["renew", "stop"])
+def test_explicit_stop_wins_the_drain_race(supervisor, monkeypatch, first):
+    from datetime import timedelta
+
+    lc, simulate, launches = supervisor
+    now = lc.utc_now()
+    pin = lc.paths.credential("tls.pem")
+    before = pin.read_bytes()
+    monkeypatch.setattr(lc, "utc_now", lambda: now + timedelta(days=12 if launches else 0))
+    original = lc.request
+
+    def race(launch, command):
+        assert command == "renew"
+        original(launch, first)
+        original(launch, "stop" if first == "renew" else "renew")
+
+    monkeypatch.setattr(lc, "request", race)
+    stopped = simulate((1, True, None))
+    assert stopped["state"] == "stopped" and len(launches) == 1
+    assert lc.action(launches[0]) == "stop" and pin.read_bytes() == before
+    lc.supervise(False)
+    assert lc.state() == stopped and pin.read_bytes() == before
+
+
+def test_stop_while_preparing_never_spawns(supervisor, monkeypatch):
+    lc, simulate, launches = supervisor
+    prepare = lc.loopback.prepare
+
+    def cancel(now):
+        assert lc.take_lock("supervisor") is None and lc.take_lock("backend") is None
+        lc.request(lc.state()["launch"], "stop")
+        return prepare(now)
+
+    monkeypatch.setattr(lc.loopback, "prepare", cancel)
+    stopped = simulate()
+    assert stopped["state"] == "stopped" and not launches
+    with pytest.raises(SystemExit, match="changed"):
+        lc.request("old", "renew")
+
+
+def test_backend_lock_excludes_renewal(supervisor, monkeypatch):
+    from datetime import timedelta
+
+    lc, simulate, launches = supervisor
+    pin = lc.paths.credential("tls.pem")
+    before = pin.read_bytes()
+    future = lc.utc_now() + timedelta(days=15)
+    monkeypatch.setattr(lc, "utc_now", lambda: future)
+    with lc.take_lock("backend"):
+        state = simulate()
+    assert state["state"] == "failed" and state["failures"] == [] and not launches
+    assert pin.read_bytes() == before
+    lc.control("reset")
+    assert simulate(STOP)["state"] == "stopped" and pin.read_bytes() != before
+
+
+def test_preparation_error_is_sanitized(supervisor, monkeypatch):
+    lc, simulate, launches = supervisor
+
+    def broken(now):
+        raise ValueError("sensitive parser diagnostics")
+
+    monkeypatch.setattr(lc.loopback, "prepare", broken)
+    failed = simulate()
+    assert failed["state"] == "failed" and not launches
+    assert "TLS" in failed["reason"] and "sensitive" not in str(failed)
+    assert "sensitive" not in lc.paths.log(f"{os.getpid()}.jsonl").read_text()
+
+
+def test_renewal_waits_for_operator_and_retries_io(supervisor, monkeypatch):
+    from datetime import timedelta
+
+    lc, simulate, launches = supervisor
+    now = lc.utc_now()
+    monkeypatch.setattr(lc, "utc_now", lambda: now + timedelta(days=12 if launches else 0))
+    attempt = 0
+    request = lc.request
+
+    def interrupt(launch, command):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            with lc.take_lock("intent"):
+                request(launch, command)
+                assert lc.action(launch) is None
+        elif attempt == 2:
+            raise PermissionError
+        else:
+            request(launch, command)
+
+    monkeypatch.setattr(lc, "request", interrupt)
+    state = simulate((7, True, None), STOP)
+    assert state["state"] == "stopped" and not state["failures"]
+    assert attempt == 3 and len(launches) == 2

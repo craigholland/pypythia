@@ -159,8 +159,10 @@ On subsequent sessions restore the same environment, start PostgreSQL with
 may require repair and `& $cli reset` before starting. Check `State/state.json`
 and the backend, per-process JSONL and PostgreSQL logs in `Logs`. Keep the entire
 runtime directory confidential. RPC uses loopback TLS with separate bearer tokens.
-Any process with your Windows identity is within the trust boundary. The development
-certificate lasts 14 days. Use a fresh disposable runtime after expiry.
+Any process with your Windows identity is within the trust boundary. The supervisor renews the
+14-day loopback certificate automatically, including after extended downtime.
+See [certificate renewal and recovery](docs/loopback-renewal.md) for how this
+affects in-flight requests, saved results and explicit stops.
 
 ### Storage locations
 

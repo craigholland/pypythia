@@ -1,14 +1,13 @@
 """Create a disposable loopback-only data cluster. Never adopt an existing cluster."""
 
 import argparse
-import datetime as dt
-import ipaddress
 import os
 import secrets
 import socket
 import subprocess
 from pathlib import Path
 
+from backend.adapters.loopback import tls_identity
 from backend.adapters.paths import Storage, credential, log
 from backend.adapters.runtime import read, write
 from backend.market_data import fixture
@@ -35,37 +34,6 @@ def protect(root: Path):
         None,
         acl,
         None,
-    )
-
-
-def tls_identity() -> tuple[bytes, bytes]:
-    """Generate a fresh loopback signing key and self-signed certificate as PEM bytes."""
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives import serialization as ser
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "PyPythia development")])
-    now = dt.datetime.now(dt.UTC)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - dt.timedelta(minutes=2))
-        .not_valid_after(now + dt.timedelta(days=14))
-        .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
-            critical=False,
-        )
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .sign(key, hashes.SHA256())
-    )
-    return (
-        key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()),
-        cert.public_bytes(ser.Encoding.PEM),
     )
 
 
