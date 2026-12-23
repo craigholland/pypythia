@@ -311,7 +311,9 @@ def control(cmd):
                     stdout=log,
                     stderr=log,
                     close_fds=True,
-                    creationflags=sp.DETACHED_PROCESS
+                    # A detached venv launcher can give its interpreter a new
+                    # Terminal window. Keep the whole launch windowless instead.
+                    creationflags=sp.CREATE_NO_WINDOW
                     | sp.CREATE_NEW_PROCESS_GROUP
                     | sp.CREATE_BREAKAWAY_FROM_JOB,
                 )
