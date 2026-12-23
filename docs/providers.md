@@ -99,8 +99,9 @@ rights. A read-only desktop lookup never dispatches.
    runtime settings, requests, credentials and dataset versions. Keep the old
    software and provider configuration with the backup. Do not copy a running
    PostgreSQL data directory.
-2. With the backend stopped and PostgreSQL running, run
-   `python -m backend.database upgrade`. Repeat safely if interrupted.
+2. Use the [side-by-side procedure](migrations.md) for a disposable
+   0.3.0 installation. For later compatible changes, stop the backend,
+   leave PostgreSQL running and run `python -m backend.database upgrade`.
    Previously empty references identify desktop requests under the old v1
    contract. Older nonempty references have no verified owner. Upgrade retains
    them as `unverified` and denies access. Never assign them to the current
@@ -110,10 +111,10 @@ rights. A read-only desktop lookup never dispatches.
    with [the current configuration](workers.md#configure-a-host). Preserve
    the identity through upgrades and worker renames. Test with disposable
    synthetic requests before resuming work.
-4. For rollback, stop the new backend and database. Preserve the upgraded
-   installation and any subsequent receipts separately. Restore the matched
-   pre-upgrade backup with the previous software. Never run the older gateway
-   against the upgraded ledger because it lacks caller checks.
+4. Roll back only a staged copy before switching. From cutover onward,
+   preserve both installations and follow the
+   [recovery procedure](migrations.md#recovery-boundary) to reconcile
+   any later receipts before resuming work.
 
 ## Verify locally
 

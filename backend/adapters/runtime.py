@@ -79,12 +79,30 @@ def connection():
     """Open a local autocommit connection as the application role with bounded connect time."""
     import psycopg
 
-    return psycopg.connect(
+    from backend.adapters import schema
+
+    settings = read("settings.json")
+    require_active(settings)
+    db = psycopg.connect(
         host="127.0.0.1",
-        port=read("settings.json")["pgport"],
-        dbname="research",
-        user="pythia",
+        port=settings["pgport"],
+        dbname=schema.DATABASE,
+        user=schema.APPLICATION,
         password=paths.credential("db.password").read_text().strip(),
         connect_timeout=3,
         autocommit=True,
     )
+    try:
+        schema.version(db, current=True)
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def require_active(settings: dict):
+    """Block writes to a legacy, incomplete or rolled-back runtime."""
+    from backend.adapters import schema
+
+    if settings.get("database") != schema.DATABASE or settings.get("phase") != "active":
+        raise ValueError("Expected an active installation. Check migration status.")

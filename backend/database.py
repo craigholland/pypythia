@@ -1,6 +1,59 @@
-"""Command entry point for python -m backend.database."""
+"""Manage disposable Windows installations and stopped-runtime migrations."""
 
-from backend.adapters.database import main
+import argparse
+from pathlib import Path
+
+from backend.adapters.database import activate, pgctl, provision
+from backend.adapters.maintenance import catalog_write, upgrade
+from backend.adapters.migration import decide, stage
+from backend.adapters.paths import Storage
+from backend.market_data import fixture
+
+
+def main():
+    """Apply numerical limits before executing the requested storage maintenance command."""
+    from backend.adapters.runtime import limit_threads
+
+    limit_threads()
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("--postgresql", type=Path)
+    init.add_argument("--datasets", type=Path)
+    commands.add_parser("start")
+    commands.add_parser("stop")
+    commands.add_parser("upgrade")
+    staging = commands.add_parser("stage")
+    staging.add_argument("--source", type=Path, required=True)
+    staging.add_argument("--postgresql", type=Path)
+    staging.add_argument("--datasets", type=Path)
+    commands.add_parser("cutover")
+    commands.add_parser("rollback")
+    commands.add_parser("publish").add_argument("--offset", type=int, required=True)
+    commands.add_parser("activate").add_argument("version")
+    args = parser.parse_args()
+    try:
+        if args.action == "init":
+            provision(Storage.new(args.postgresql, args.datasets))
+        elif args.action in {"start", "stop"}:
+            pgctl(args.action)
+        elif args.action == "stage":
+            stage(args.source, Storage.new(args.postgresql, args.datasets))
+        elif args.action in {"cutover", "rollback"}:
+            decide(rollback=args.action == "rollback")
+        elif args.action == "upgrade":
+            upgrade()
+            print("Diagnostic ledger is up to date.")
+        else:
+            with catalog_write() as storage:
+                if args.action == "publish":
+                    print(fixture.publish(storage.datasets, args.offset))
+                else:
+                    activate(storage, args.version)
+                    print("Selected for the next backend start.")
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
+
 
 if __name__ == "__main__":
     main()

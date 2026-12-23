@@ -66,11 +66,11 @@ class Storage:
         return roots
 
     @classmethod
-    def configured(cls, settings: dict):
+    def configured(cls, settings: dict, expected: Path | None = None):
         """Reload persisted locations and refuse settings from another runtime."""
         saved = settings["roots"]
         roots = cls(*(Path(saved[key]) for key in ("runtime", "postgresql", "datasets")))
-        if roots.runtime != runtime_root():
+        if roots.runtime != (expected or runtime_root()):
             raise ValueError("Settings belong to another runtime")
         roots.validate()
         return roots
