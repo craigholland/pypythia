@@ -8,32 +8,55 @@ use tauri::{
     AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
+#[cfg(windows)]
+use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE};
 
 #[cfg(windows)]
 fn device(name: &str) -> Option<String> {
     use windows::{
         core::HSTRING,
         Win32::{
-            Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW},
+            Graphics::Gdi::EnumDisplayDevicesW,
             UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME,
         },
     };
-    let mut info = DISPLAY_DEVICEW {
-        cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the adapter string and initialized output buffer live for this call.
-    let found = unsafe {
-        EnumDisplayDevicesW(
-            &HSTRING::from(name),
-            0,
-            &mut info,
-            EDD_GET_DEVICE_INTERFACE_NAME,
-        )
-    };
-    let end = info.DeviceID.iter().position(|c| *c == 0)?;
-    (found.as_bool() && end > 0).then(|| String::from_utf16_lossy(&info.DeviceID[..end]))
+    let adapter = HSTRING::from(name);
+    active_device(|index, info| {
+        // SAFETY: the adapter string and initialized output buffer live for this call.
+        unsafe { EnumDisplayDevicesW(&adapter, index, info, EDD_GET_DEVICE_INTERFACE_NAME) }
+            .as_bool()
+    })
 }
+
+#[cfg(windows)]
+pub(super) fn active_device(
+    mut read_monitor: impl FnMut(u32, &mut DISPLAY_DEVICEW) -> bool,
+) -> Option<String> {
+    // After a disconnect, Windows can still list an attached but inactive
+    // monitor before the one driving this display.
+    for index in 0..=u32::MAX {
+        let mut info = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        if !read_monitor(index, &mut info) {
+            break;
+        }
+        if !info.StateFlags.contains(DISPLAY_DEVICE_ACTIVE) {
+            continue;
+        }
+        let Some(end) = info.DeviceID.iter().position(|&c| c == 0) else {
+            continue;
+        };
+        if let Ok(id) = String::from_utf16(&info.DeviceID[..end]) {
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(not(windows))]
 fn device(_: &str) -> Option<String> {
     None
