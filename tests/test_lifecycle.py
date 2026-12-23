@@ -112,7 +112,7 @@ def test_stale_state_pid_reuse_and_explicit_repair(supervisor, status):
 
 def test_stop_abandoned_launch(supervisor):
     lc, _, _ = supervisor
-    lc.record("starting", "abandoned")
+    lc.write("state.json", {"state": "starting", "launch": "abandoned"})
     lc.control("stop")
     assert lc.action("abandoned") == "stop"
     lc.control("open")

@@ -7,21 +7,27 @@ from backend.domain.capacity import Capacity, RecoveryStatus
 from backend.domain.diagnostic import Diagnostic, Grant, Receipt
 from backend.domain.errors import Draining
 from backend.workers.launch import registry
-from backend.workers.processes import Pool, Provider
+from backend.workers.processes import Observe, Pool, Provider, ignore
 
 
 class Host:
     """Serialize lifecycle changes without blocking health or dispatch on replacement."""
 
     def __init__(
-        self, dataset: str, location: Path, enabled: bool, configured: object, memory_mib: int
+        self,
+        dataset: str,
+        location: Path,
+        enabled: bool,
+        configured: object,
+        memory_mib: int,
+        observe: Observe = ignore,
     ):
         """Build the configured pool and provider without launching child processes."""
         self.enabled = enabled
         definition = registry(enabled, configured, memory_mib)
         self.registry = definition.types
-        self.pool = Pool(dataset, location, definition)
-        self.provider = Provider(dataset, definition)
+        self.pool = Pool(dataset, location, definition, observe)
+        self.provider = Provider(dataset, definition, observe)
         self.gpu_types = tuple(k for k in self.pool.commands if self.registry[k].gpu)
         # Only pool lifecycle writers serialize. Health and submissions never
         # need this lock, even while a process starts or drains its pipe.

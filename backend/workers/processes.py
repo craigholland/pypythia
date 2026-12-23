@@ -3,6 +3,7 @@
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,12 +17,19 @@ from backend.workers.channel import Worker
 from backend.workers.launch import Child, Registry
 from backend.workers.recovery import Recovery
 
+type Observe = Callable[[str, str], None]
+
+
+def ignore(kind: str, worker_type: str) -> None:
+    """Allow isolated worker hosts to run without a journal."""
+
 
 class Pool:
     """One lifecycle writer. Health and dispatch only take the short inventory lock."""
 
-    def __init__(self, version: str, location: Path, registry: Registry):
+    def __init__(self, version: str, location: Path, registry: Registry, observe: Observe = ignore):
         """Register commands and initialize independent replacement budgets without launching workers."""
+        self.observe = observe
         self.types = registry.types
         self.commands = registry.commands
         self.version = version
@@ -95,10 +103,10 @@ class Pool:
         # next poll would have seen, without charging an intentional release.
         for kind in kinds:
             if self._cancel_start(kind):
-                self.recovery[kind].lost(time.monotonic(), startup=True)
+                self._charge(kind, startup=True)
         for worker in workers:
             if worker.close():
-                self.recovery[worker.kind].lost(time.monotonic())
+                self._charge(worker.kind, startup=False)
 
     def of_kind(self, kind: str):
         """Snapshot workers of one type excluding pipes already marked for retirement."""
@@ -121,11 +129,20 @@ class Pool:
                     issues.append((kind, reason, budget.remaining(now), bool(pids[kind])))
             return pids, issues
 
+    def _charge(self, kind: str, *, startup: bool):
+        """Publish each charged loss once and signal entry into cooldown separately."""
+        budget = self.recovery[kind]
+        exhausted = bool(budget.retry_at)
+        budget.lost(time.monotonic(), startup=startup)
+        self.observe("worker_lost", kind)
+        if budget.retry_at and not exhausted:
+            self.observe("worker_unavailable", kind)
+
     def _lost(self, kind: str, worker: Worker | None):
         """Charge one failure and retire the whole type if its rolling budget is exhausted."""
         budget = self.recovery[kind]
         with self.lock:
-            budget.lost(time.monotonic(), startup=worker is None)
+            self._charge(kind, startup=worker is None)
             # Exhaustion applies to the whole type, even if a sibling survived.
             removed = [
                 w for w in self.workers if w.kind == kind and (budget.retry_at or w is worker)
@@ -162,6 +179,7 @@ class Pool:
             with self.lock:
                 self.workers.append(ready)
                 budget.ready()
+            self.observe("worker_recovered", kind)
 
         # One start per type at a time, including a single probe after exhaustion.
         # Count retiring pipes until the next poll has disposed of them.
@@ -208,8 +226,9 @@ class Provider:
 
     STABLE_SECONDS = 60
 
-    def __init__(self, dataset: str, registry: Registry):
+    def __init__(self, dataset: str, registry: Registry, observe: Observe = ignore):
         """Capture required worker kinds and initialize the independent provider retry budget."""
+        self.observe = observe
         self.dataset = dataset
         self.launch = registry.provider
         self.configured = {k: v for k, v in registry.types.items() if v.provider}
@@ -256,6 +275,7 @@ class Provider:
             self.session = session
             self.reason = "ready"
             self.ready_since = time.monotonic()
+            self.observe("provider_ready", "")
             event("provider_ready", child=self.child.proc.pid)
         except (OSError, psutil.Error, pywintypes.error) as exc:
             self.close()
@@ -278,12 +298,15 @@ class Provider:
             self.close()
             self.reason = "disconnected"
             self.next_retry = time.monotonic() + 1
+            self.observe("provider_lost", "")
             event("provider_lost")
             return
         if time.monotonic() < self.next_retry:
             return
         if self.attempts >= 3:
-            self.reason = "provider retries exhausted"
+            if self.reason != "provider retries exhausted":
+                self.reason = "provider retries exhausted"
+                self.observe("provider_unavailable", "")
             return
         self.attempts += 1
         try:

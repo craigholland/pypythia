@@ -222,3 +222,17 @@ def test_cancel_unready_process(host, tmp_path, action):
     assert time.monotonic() - start < 5
     assert not process.is_running() and not engine.pool.starting and not engine.pool.workers
     assert len(engine.pool.recovery["gpu"].losses) == 1
+
+
+def test_each_real_loss_survives_ordinary_inventory_and_release(host):
+    engine, _ = host
+    observed = []
+    engine.pool.observe = lambda event, key: observed.append((event, key))
+    engine.pool.add("cpu")
+    for _ in range(2):
+        lose(engine, "cpu")
+        complete(engine, "cpu")
+        engine.capacity()
+        engine.poll()
+    engine.pool.disable("cpu")
+    assert observed == [("worker_lost", "cpu"), ("worker_recovered", "cpu")] * 2

@@ -234,6 +234,40 @@ all children in the job. Allow room for each CPU worker as you increase
 separate. PostgreSQL and the detached supervisor run outside the job.
 Per-workload limits are outside the scope of this build.
 
+### Runtime history
+
+The supervisor and backend append confirmed transitions to
+`State/events.sqlite3` under the protected runtime root. Stop and failure
+status include a `transition` with the same ID, UTC milliseconds (decimal
+string), launch and kind as the journal. An unreachable backend alone cannot
+confirm a stop. The event RPC remains unadvertised until paging is available.
+
+History expires after 90 days on startup and hourly while running, including
+idle periods. Each process queues up to 256 pending observations. A writer
+waits up to 25 ms per SQLite lock attempt, tries at most three times and has
+250 ms to drain on shutdown. The next launch or repair
+reconciles the latest supervisor confirmation and up to 32 unacknowledged
+predecessors by ID. Overflow leaves an independent warning. Expiry can leave
+a hole between retained sequences when two producers commit out of time
+order. Cursors before that hole see an expiry gap without losing earlier
+retained events. A lost worker event cannot be
+reconstructed from a later health sample.
+
+If `status` shows `history_incomplete: true`, consult the local runtime logs.
+This sticky warning comes from `State/history-incomplete` independently of
+SQLite. Once contention clears, new events resume automatically. A lifecycle
+`reset` preserves the journal, cursor and generation. Neither retention nor
+repair changes research records or committed receipts.
+
+For confirmed SQLite corruption only, stop the runtime and verify `stopped`.
+From the configured backend environment run
+`python -m backend.lifecycle replace-journal`. The command requires both locks,
+refuses healthy or unconfirmed storage and refuses SQLite sidecars. Preserve
+all files for diagnosis if it refuses. It retains a protected
+`events.<id>.damaged` copy, installs a fresh generation beginning with
+`history_gap` and leaves the warning visible. A prior cursor belongs to the
+old generation. Start explicitly after reviewing the repair.
+
 ### Recovery and compatibility
 
 The supervisor allows four unexpected failures. It waits 0.4, 0.8 and 1.6 seconds
