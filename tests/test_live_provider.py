@@ -29,8 +29,16 @@ def request(root, plan):
     path.write_text(json.dumps(plan))
     path.rename(path.with_suffix(".request"))
     reply = path.with_suffix(".reply")
-    wait_until(reply.exists)
-    return json.loads(reply.read_text())
+
+    def read_reply():
+        # Windows can expose the renamed file before the publisher releases it.
+        # Only retry the read. Never issue another diagnostic.
+        try:
+            return reply.read_text()
+        except FileNotFoundError, PermissionError:
+            return None
+
+    return json.loads(wait_until(read_reply))
 
 
 def row(key):

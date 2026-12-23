@@ -17,6 +17,18 @@ from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
 
 
+def test_reply_publication_race_does_not_repeat_submission(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from test_live_provider import request
+
+    reader = Mock(side_effect=[FileNotFoundError(), PermissionError(), '{"rows":65536}'])
+    monkeypatch.setattr(Path, "read_text", reader)
+    assert request(tmp_path, {"key": "once"}) == {"rows": 65536}
+    assert reader.call_count == 3
+    assert len(list(tmp_path.glob("*.request"))) == 1
+
+
 def test_versioned_contract():
     # Protobuf scalar type numbers are part of the published descriptor format.
     messages = {
