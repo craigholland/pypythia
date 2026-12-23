@@ -5,7 +5,7 @@ import { GrafloriaFlow } from "@grafloria/react";
 import {
   executors,
   parseReceipt,
-  parseSnapshot,
+  parseRuntimeSnapshot,
   type Receipt,
   type Snapshot,
 } from "./health";
@@ -27,7 +27,7 @@ async function status(action: StatusAction) {
     label: "",
     executor: "",
   });
-  return parseSnapshot(value);
+  return parseRuntimeSnapshot(value);
 }
 
 const shortName = () => crypto.randomUUID().slice(0, 8);

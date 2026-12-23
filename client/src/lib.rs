@@ -11,10 +11,15 @@ use std::{
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use uuid::Uuid;
 
+mod decimal;
+
 mod wire {
     tonic::include_proto!("pythia.v1");
 }
 use wire::{platform_client::PlatformClient, Empty, GpuRequest, Submission};
+
+#[cfg(test)]
+mod runtime_contract;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 

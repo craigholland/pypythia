@@ -21,7 +21,16 @@ def test_versioned_contract():
         pb.Capabilities: "contract_major:13 features:9* instance:9 launch:9 workers:WorkerRequirement*",
         pb.WorkerRequirement: "worker_type:9 cpu_slots:13 memory_mib:13 gpu_slots:13 vram_mib:13",
         pb.ProviderSubmission: "submission_id:9 dataset:9 worker_type:9 input_ref:12",
-        pb.Health: "contract_major:13 backend_pid:13 supervisor_pid:13 cpu_pids:13* gpu_pid:13 gpu_configured:8 provider_enabled:8 provider_ready:8 provider_status:9 features:9* dataset:9 database_ready:8 launch:9 worker_recovery:WorkerRecovery* gpu_enabled:8",
+        pb.Health: "contract_major:13 backend_pid:13 supervisor_pid:13 cpu_pids:13* gpu_pid:13 gpu_configured:8 provider_enabled:8 provider_ready:8 provider_status:9 features:9* dataset:9 database_ready:8 launch:9 worker_recovery:WorkerRecovery* gpu_enabled:8 worker_catalog:WorkerCatalog resources:ResourceTelemetry event_feed:RuntimeFeedStatus",
+        pb.WorkerCatalog: "types:WorkerType*",
+        pb.WorkerType: "requirements:WorkerRequirement label:9 owner:14 accepts_input_ref:8 available:8 recovery:Recovery",
+        pb.ResourceTelemetry: "machine:ResourceSample job:ResourceSample gpu:ResourceSample",
+        pb.ResourceSample: "observed_at_unix_ms:3 utilization_percent:1 memory_used_bytes:4 memory_limit_bytes:4",
+        pb.RuntimeFeedStatus: "available:8 history_incomplete:8",
+        pb.RuntimeCursor: "generation:9 sequence:4",
+        pb.RuntimeEventRequest: "after:RuntimeCursor limit:13",
+        pb.RuntimeEventPage: "events:RuntimeEvent* next:RuntimeCursor has_more:8 gap:14",
+        pb.RuntimeEvent: "sequence:4 event_id:9 occurred_at_unix_ms:3 launch:9 component:9 severity:14 kind:14 reason_code:9 worker_type:9",
         pb.WorkerRecovery: "worker_type:9 reason:9 retry_after_seconds:13 available:8",
         pb.Submission: "submission_id:9 dataset:9 executor:9",
         pb.Receipt: "submission_id:9 row_count:4 checksum:4 worker_pid:13",
@@ -37,6 +46,9 @@ def test_versioned_contract():
         ("ProviderGateway", "SubmitDiagnostic", pb.ProviderSubmission, pb.Receipt),
         ("Platform", "SubmitDiagnostic", pb.Submission, pb.Receipt),
         ("Platform", "GetReceipt", pb.Submission, pb.Receipt),
+        ("Platform", "GetHealth", pb.Empty, pb.Health),
+        ("Platform", "SetGpu", pb.GpuRequest, pb.Health),
+        ("Platform", "GetRuntimeEvents", pb.RuntimeEventRequest, pb.RuntimeEventPage),
     ]:
         service = pb.DESCRIPTOR.services_by_name[name]
         rpc = service.methods_by_name[method]
