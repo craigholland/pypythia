@@ -125,8 +125,8 @@ def test_shared_clients(live):
     assert result["backend_pid"] == snapshot["backend_pid"] == cli("status")["backend_pid"]
     assert result["database_ready"] and not result["provider_enabled"]
     assert result["cpu_pids"]
-    from backend.rpc import channel
-    from backend.runtime import read
+    from backend.adapters.rpc import channel
+    from backend.adapters.runtime import read
     from pythia_api.v1 import platform_pb2 as pb
     from pythia_api.v1 import platform_pb2_grpc as api
 
@@ -136,8 +136,8 @@ def test_shared_clients(live):
 
 
 def test_reconnected_mutations_require_current_launch(live):
-    from backend.rpc import channel, metadata
-    from backend.runtime import connection, read
+    from backend.adapters.rpc import channel, metadata
+    from backend.adapters.runtime import connection, read
     from pythia_api.v1 import platform_pb2 as pb
     from pythia_api.v1 import platform_pb2_grpc as api
 
@@ -167,7 +167,7 @@ def test_reconnected_mutations_require_current_launch(live):
 
 
 def lose_reply(home):
-    from backend.runtime import connection
+    from backend.adapters.runtime import connection
 
     label = uuid.uuid4().hex
     with connection() as db:
@@ -193,7 +193,7 @@ def lose_reply(home):
 
 
 def test_lost_reply(live):
-    from backend.runtime import connection
+    from backend.adapters.runtime import connection
 
     cli("start")
     label, saved, worker_pid = lose_reply(live)
@@ -311,7 +311,7 @@ def test_gpu(live):
 
 
 def test_database_loss_and_retry(live):
-    from backend.runtime import connection
+    from backend.adapters.runtime import connection
 
     running = cli("start")
     db = [sys.executable, "-m", "backend.database"]
@@ -360,7 +360,7 @@ def test_failed_start_requires_reset(live):
 def test_stale_and_concurrent_repair(live):
     from concurrent.futures import ThreadPoolExecutor
 
-    from backend.runtime import write
+    from backend.adapters.runtime import write
 
     cli("start")
     cli("stop")
@@ -422,9 +422,8 @@ def test_deployment_conflict(live, monkeypatch):
 
 def test_incompatible_server_gets_no_mutations(live):
     from backend.adapters.native import take_lock
-    from backend.adapters.rpc import authenticate, require_metadata
-    from backend.rpc import serve
-    from backend.runtime import read, write
+    from backend.adapters.rpc import authenticate, require_metadata, serve
+    from backend.adapters.runtime import read, write
     from pythia_api.v1 import platform_pb2 as pb
     from pythia_api.v1 import platform_pb2_grpc as api
 

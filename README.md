@@ -325,8 +325,11 @@ and tests need no external provider configuration.
   `backend/domain/` defines diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.
 - `backend/adapters/` handles Windows locks and containment, supervision,
-  runtime files, loopback transport and the PostgreSQL ledger. Providers
-  use the generated interfaces and receive their launch data over stdin.
+  runtime files, loopback transport and the PostgreSQL ledger. Host code and
+  tests import `backend.adapters.rpc` and `backend.adapters.runtime` directly.
+  The `backend.database`, `backend.lifecycle`, `backend.server` and `backend.worker`
+  entry points keep their module names. Providers use the generated interfaces
+  and receive their launch data over stdin.
 - `backend/workers/` manages persistent child processes. A Windows Job Object
   contains the backend and its children. One CPU worker starts by default.
   GPU execution is opt-in. PostgreSQL and the detached supervisor run outside
