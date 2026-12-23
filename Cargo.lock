@@ -2522,9 +2522,11 @@ name = "pythia-desktop"
 version = "0.2.1"
 dependencies = [
  "pythia-client",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "uuid",
 ]
 
 [[package]]

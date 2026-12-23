@@ -243,7 +243,9 @@ i {
 }
 .mast button,
 .diagnostics button,
-.settings-link {
+.settings-footer button,
+.layout-controls button,
+.confirm-layout button {
   font-weight: 600;
   border: 1px solid var(--line);
   background: var(--lift);
@@ -439,6 +441,13 @@ i {
   background: var(--lift);
   border-radius: 0.24rem;
 }
+.chart .mono[aria-pressed="true"] {
+  background: var(--teal);
+  color: #05241e;
+}
+.chart:has([aria-pressed="true"]) {
+  box-shadow: inset 0 0 0 1px var(--teal);
+}
 .library {
   grid-area: library;
 }
@@ -546,8 +555,145 @@ dialog::backdrop {
 .panel-heading h1 {
   font-size: 1.25rem;
 }
-.settings-link {
-  margin: 1.5rem;
+.profile-warning {
+  padding: 0.5rem 1rem;
+  background: #382b1b;
+}
+.preferences {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  grid-template-rows: min(32rem, 60vh) auto;
+}
+.preferences.displays-only {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto;
+}
+dialog[aria-label="Displays"] {
+  width: min(44rem, 94vw);
+}
+.preferences aside {
+  background: var(--nav);
+  border-right: 1px solid var(--line);
+  padding: 1rem 0.75rem;
+  overflow: auto;
+}
+.preferences aside button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  padding: 0.78rem 1rem;
+  color: var(--soft);
+}
+.preferences aside [aria-current] {
+  box-shadow: inset 0.18rem 0 var(--teal);
+  background: #123032;
+  color: var(--teal);
+  font-weight: 600;
+}
+.settings-page {
+  min-width: 0;
+  overflow: auto;
+  padding: 1.5rem 2rem;
+}
+.settings-page h2 {
+  font-size: 1.2rem;
+  margin-bottom: 1.25rem;
+}
+.settings-page h3 {
+  font-weight: 600;
+  color: var(--soft);
+}
+.settings-page > p,
+.display-summary p,
+.clock-preview p,
+.confirm-layout p {
+  font-size: 0.94rem;
+  line-height: 1.55;
+  color: var(--muted);
+  margin-top: 0.4rem;
+}
+.settings-page > p + h3 {
+  margin-top: 1.75rem;
+}
+.settings-page > label,
+.settings-footer,
+.display-summary,
+.layout-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.settings-page > label {
+  min-height: 3.4rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 1rem;
+}
+.settings-page > label select {
+  width: 12rem;
+  margin: 0 0 0 auto;
+}
+.settings-page input[type="checkbox"] {
+  width: 1.12rem;
+  height: 1.12rem;
+  margin: 0;
+  accent-color: var(--teal);
+}
+.clock-preview,
+.display-summary,
+.confirm-layout {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 1rem 1.3rem;
+  margin-bottom: 1rem;
+  border-radius: 0.45rem;
+}
+.clock-preview time {
+  color: var(--teal);
+  font-size: 1.08rem;
+}
+.display-summary .symbol {
+  width: 3rem;
+  height: 3rem;
+  margin-right: 0.65rem;
+  color: var(--teal);
+}
+.theme-swatch {
+  background: linear-gradient(135deg, var(--bg) 50%, var(--teal) 50%);
+  border: 1px solid #465b75;
+  border-radius: 0.32rem;
+  display: inline-block;
+  width: 1.4rem;
+  height: 1.4rem;
+  vertical-align: middle;
+  margin-right: 0.5rem;
+}
+.layout-controls,
+.confirm-layout {
+  margin: 1rem 0;
+  flex-wrap: wrap;
+}
+.confirm-layout button {
+  margin: 0.75rem 0.5rem 0 0;
+}
+.reset-layout,
+.confirm-layout button:first-of-type {
+  color: var(--amber);
+}
+.settings-footer {
+  grid-column: 1/-1;
+  padding: 1rem 1.4rem;
+  background: var(--nav);
+  border-top: 1px solid var(--line);
+  font-size: 0.92rem;
+}
+.settings-footer [role="status"] {
+  color: var(--teal);
+}
+.settings-footer button {
+  min-width: 5.5rem;
+}
+.settings-page .diagnostics {
+  padding: 0;
 }
 .diagnostics {
   padding: 1.35rem;
@@ -584,7 +730,7 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 .diagnostics button:enabled:hover,
-.settings-link:hover {
+.preferences button:enabled:hover {
   border-color: var(--teal);
 }
 input,
