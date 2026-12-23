@@ -1,3 +1,28 @@
+use pythia_client::{events, Result};
+use serde_json::Value;
+
+async fn page(args: &[String]) -> Result<Value> {
+    let usage = "Expected events [LIMIT [GENERATION SEQUENCE]]";
+    let limit = args
+        .first()
+        .map_or(Ok(64), |s| s.parse::<u32>().map_err(|_| usage))?;
+    let after = match args {
+        [] | [_] => None,
+        [_, generation, raw] => {
+            let sequence = raw.parse::<u64>().map_err(|_| usage)?;
+            if sequence.to_string() != *raw {
+                return Err(usage.into());
+            }
+            Some(events::RuntimeCursor {
+                generation: generation.clone(),
+                sequence,
+            })
+        }
+        _ => return Err(usage.into()),
+    };
+    Ok(serde_json::to_value(events::read(limit, after).await?)?)
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -6,6 +31,7 @@ async fn main() {
     let executor = args.get(2).map(String::as_str).unwrap_or("cpu");
     let valid = match action {
         "open" => false,
+        "events" => true,
         "receipt" => args.len() == 2,
         "diagnose" => args.len() <= 3,
         _ => args.len() <= 1,
@@ -14,7 +40,12 @@ async fn main() {
         eprintln!("Unexpected arguments");
         std::process::exit(2);
     }
-    match pythia_client::execute(action, label, executor).await {
+    let result = if action == "events" {
+        page(&args[1..]).await
+    } else {
+        pythia_client::execute(action, label, executor).await
+    };
+    match result {
         Ok(data) => println!("{data}"),
         Err(error) => {
             eprintln!("{error}");

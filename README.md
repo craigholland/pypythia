@@ -240,7 +240,15 @@ The supervisor and backend append confirmed transitions to
 `State/events.sqlite3` under the protected runtime root. Stop and failure
 status include a `transition` with the same ID, UTC milliseconds (decimal
 string), launch and kind as the journal. An unreachable backend alone cannot
-confirm a stop. The event RPC remains unadvertised until paging is available.
+confirm a stop.
+
+Use `pythia events` to read up to 64 retained events, or pass
+`events LIMIT [GENERATION SEQUENCE]` with a limit from 1 through 256.
+For the next page supply the exact `next.generation` and `next.sequence`
+strings from the prior page. Keep your previous position on errors. Check
+`gap` and `history_incomplete` even on an empty page. See the
+[v1 replay rules](docs/runtime-v1.md#event-delivery) for expiry and journal
+replacement. Neither `events` nor `status` starts or repairs a runtime.
 
 History expires after 90 days on startup and hourly while running, including
 idle periods. Each process queues up to 256 pending observations. A writer
@@ -254,8 +262,9 @@ retained events. A lost worker event cannot be
 reconstructed from a later health sample.
 
 If `status` shows `history_incomplete: true`, consult the local runtime logs.
-This sticky warning comes from `State/history-incomplete` independently of
-SQLite. Once contention clears, new events resume automatically. A lifecycle
+A failed read can trigger a temporary warning. A writer that detects a
+potential loss also leaves a sticky warning in `State/history-incomplete`
+independently of SQLite. Once contention clears, retry from the same cursor. A lifecycle
 `reset` preserves the journal, cursor and generation. Neither retention nor
 repair changes research records or committed receipts.
 
@@ -329,11 +338,11 @@ request until the client reconnects and verifies the new launch.
 
 The [v1 runtime contracts](docs/runtime-v1.md) define optional worker catalogs,
 resource samples and event history. Use capability presence to detect support.
-This host supplies the worker catalog. The CLI lists keys, labels and
+This host supplies all three capabilities. The CLI lists keys, labels and
 availability in `status`. Run `diagnose NAME WORKER_KEY` for an available
 key. On older hosts without device declarations the new clients offer
 built-in workers for fresh work. Retained requests still support exact retry
-and receipt lookup. Event history is still pending.
+and receipt lookup.
 
 `status` and the desktop receive the same [resource samples](docs/runtime-v1.md#resource-samples).
 `resources.machine` covers all processors and physical RAM. `resources.job`

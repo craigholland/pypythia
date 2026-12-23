@@ -10,9 +10,10 @@ from contextlib import closing
 from dataclasses import asdict
 
 from backend.adapters import paths
-from backend.adapters.journal import Journal, Transition, Writer, observed
+from backend.adapters.journal import Journal, Writer, observed
 from backend.adapters.native import take_lock
 from backend.adapters.runtime import HERE, event, read, write
+from backend.domain.history import Transition
 
 ACTIVE = ("starting", "running", "recovering")
 MAX_FAILURES = 4

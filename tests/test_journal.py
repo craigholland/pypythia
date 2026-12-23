@@ -9,7 +9,8 @@ from dataclasses import replace
 
 import pytest
 
-from backend.adapters.journal import RETENTION_MS, Journal, Position, Transition, Writer
+from backend.adapters.journal import RETENTION_MS, Journal, Position, Writer
+from backend.domain.history import Transition
 
 NOW = 1_800_000_000_000
 LOSS = Transition("1" * 32, NOW, "a" * 32, "worker_lost", "arbitrary.batch")

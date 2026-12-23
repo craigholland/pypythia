@@ -1,10 +1,28 @@
-"""External capabilities required to submit and inspect diagnostics."""
+"""External capabilities required to inspect operational history and run diagnostics."""
 
 from collections.abc import Mapping
 from typing import Protocol
 
 from backend.domain.capacity import Capacity, WorkerType
 from backend.domain.diagnostic import Diagnostic, Grant, Receipt, Stored
+from backend.domain.history import Cursor, EventPage, FeedStatus
+
+
+class EventHistory(Protocol):
+    """Read-only operational history independent of the research database."""
+
+    def status(self) -> FeedStatus:
+        """Report the latest availability and known gaps without reading events."""
+        ...
+
+    def read(self, limit: int, after: Cursor | None) -> EventPage:
+        """Read one bounded snapshot without acknowledging delivery.
+
+        Raises:
+            ValueError: The sequence exceeds the current generation's high-water mark.
+            HistoryUnavailable: History could not be read safely. Retain the prior cursor.
+        """
+        ...
 
 
 class Receipts(Protocol):

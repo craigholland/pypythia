@@ -6,6 +6,7 @@ import traceback
 from contextlib import closing
 
 from backend.adapters import ledger
+from backend.adapters.history import Reader
 from backend.adapters.journal import Journal, Writer, observed
 from backend.adapters.native import contain, take_lock
 from backend.adapters.paths import Storage
@@ -55,7 +56,8 @@ def serve(current: dict, settings: dict, applied: int, writer: Writer):
     )
     try:
         with monitor(current["launch"], applied, bool(host.gpu_types)) as resources:
-            run(Engine(version, ledger, host), host, settings, resources=resources)
+            history = Reader(writer.journal, writer.incomplete.is_set)
+            run(Engine(version, ledger, host), host, settings, resources=resources, history=history)
     finally:
         host.close()
 

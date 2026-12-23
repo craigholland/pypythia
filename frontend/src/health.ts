@@ -12,7 +12,15 @@ type ResourceSample = {
   memory_limit_bytes: string | null;
 };
 
+type Confirmation = {
+  event_id: string;
+  occurred_at_unix_ms: string;
+  launch: string;
+  kind: "backend_stopped" | "backend_failed";
+};
+
 type Running = {
+  event_feed?: { available: boolean; history_incomplete: boolean } | null;
   state: "running";
   contract_major: 1;
   launch: string;
@@ -34,13 +42,19 @@ type Running = {
   resources?: Record<"machine" | "job" | "gpu", ResourceSample | null> | null;
 };
 
-export type Snapshot =
+export type Snapshot = { history_incomplete?: boolean } & (
   | Running
-  | { state: "new" | "starting" | "stopped"; reason: string | null }
+  | {
+      state: "new" | "starting" | "stopped";
+      reason: string | null;
+      transition?: Confirmation;
+    }
   | {
       state: "failed" | "stale" | "recovering" | "unavailable" | "conflict";
       reason: string;
-    };
+      transition?: Confirmation;
+    }
+);
 
 export type Receipt = {
   submission_id: string;
@@ -78,7 +92,10 @@ function recovery(v: unknown): v is WorkerRecovery {
   );
 }
 
-function running(v: unknown): v is Omit<Running, "resources"> {
+function running(v: unknown): v is Omit<Running, "resources" | "event_feed"> & {
+  history_incomplete?: unknown;
+  event_feed?: unknown;
+} {
   return (
     record(v) &&
     v.state === "running" &&
@@ -138,12 +155,45 @@ function sample(value: unknown): ResourceSample | null {
   };
 }
 
+function confirmation(state: unknown, item: unknown): Confirmation | undefined {
+  if (!record(item)) return;
+  const { event_id, occurred_at_unix_ms, launch, kind } = item;
+  const id = (s: unknown): s is string => text(s) && /^[0-9a-f]{32}$/.test(s);
+  if (
+    ((state === "stopped" && kind === "backend_stopped") ||
+      (state === "failed" && kind === "backend_failed")) &&
+    id(event_id) &&
+    (id(launch) || (state === "stopped" && launch === "")) &&
+    uint64(occurred_at_unix_ms) &&
+    occurred_at_unix_ms !== "0" &&
+    BigInt(occurred_at_unix_ms) <= 9223372036854775807n
+  )
+    return { event_id, occurred_at_unix_ms, launch, kind };
+}
+
 export function parseSnapshot(value: unknown): Snapshot {
   if (running(value)) {
-    if (!("resources" in value)) return value;
+    const feed = value.event_feed;
+    const status = {
+      ...value,
+      event_feed:
+        record(feed) &&
+        typeof feed.available === "boolean" &&
+        typeof feed.history_incomplete === "boolean"
+          ? {
+              available: feed.available,
+              history_incomplete: feed.history_incomplete,
+            }
+          : undefined,
+      history_incomplete:
+        value.history_incomplete === true ||
+        (record(feed) && feed.history_incomplete === true) ||
+        undefined,
+    };
+    if (!("resources" in value)) return status;
     const r = value.resources;
     return {
-      ...value,
+      ...status,
       resources: record(r)
         ? {
             machine: sample(r.machine),
@@ -155,11 +205,16 @@ export function parseSnapshot(value: unknown): Snapshot {
   }
   if (record(value)) {
     const { state, reason } = value;
+    const transition = confirmation(state, value.transition);
+    const history = {
+      ...(transition && { transition }),
+      ...(value.history_incomplete === true && { history_incomplete: true }),
+    };
     if (
       (state === "new" || state === "starting" || state === "stopped") &&
       (reason === null || text(reason))
     )
-      return { state, reason };
+      return { state, reason, ...history };
     if (
       (state === "failed" ||
         state === "stale" ||
@@ -168,7 +223,7 @@ export function parseSnapshot(value: unknown): Snapshot {
         state === "conflict") &&
       text(reason)
     )
-      return { state, reason };
+      return { state, reason, ...history };
   }
   throw new Error("Invalid backend status");
 }
