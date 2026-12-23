@@ -315,9 +315,15 @@ export function Workspace({
         open={open}
       />
       {primary && !panel && displays.layout?.windows.some((w) => w.missing) && (
-        <div className="profile-warning attention" role="status">
-          A saved display is unavailable.{" "}
-          <button onClick={() => open("Displays")}>Review placement</button>
+        <div
+          className="profile-warning placement-warning attention"
+          role="status"
+        >
+          <span>A saved display is unavailable.</span>
+          <button type="button" onClick={() => open("Displays")}>
+            <Icon name="Displays" />
+            Review placement
+          </button>
         </div>
       )}
       {state.warning && !panel && (

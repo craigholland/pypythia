@@ -906,6 +906,35 @@ test("Displays maps physical monitors, disables small work areas and can recover
   });
 });
 
+test("the missing-display action takes focus and only inspects the layout", async () => {
+  inspect.mockResolvedValue({
+    ...layout,
+    windows: [{ ...layout.windows[0], missing: true, assignment: "left" }],
+  });
+  const main = await mount();
+  const warning = main.querySelector('.profile-warning[role="status"]')!;
+  const action = button(warning, "Review placement");
+  expect(action.type).toBe("button");
+  expect(action.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
+  expect(action.tabIndex).toBe(0);
+  action.focus();
+  expect(document.activeElement).toBe(action);
+
+  const calls = invoke.mock.calls.length;
+  await click(action);
+  expect(
+    main.querySelector('dialog[aria-label="Displays"][open]'),
+  ).toBeTruthy();
+  const requests = invoke.mock.calls.slice(calls);
+  expect(requests.length).toBeGreaterThan(0);
+  for (const call of requests) {
+    expect(call).toEqual([
+      "desktop_layout",
+      { operation: { action: "inspect" } },
+    ]);
+  }
+});
+
 test("Review placement brings forward the assigned Designer on the occupied display", async () => {
   inspect.mockResolvedValue({
     ...layout,

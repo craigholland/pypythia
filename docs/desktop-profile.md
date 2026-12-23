@@ -109,10 +109,13 @@ it. Older placements and monitors without that identity use the Windows
 display name. If a saved monitor is unavailable, the primary opens on a
 reachable display. If another window is assigned there, the desktop places
 the primary on the left and the other window on the right when each half of
-the work area fits a Research window. Use **Review placement** and **Show**
-to bring an existing secondary forward, including on narrower screens where
-the windows may overlap. If a secondary has no connected display at launch,
-choose a temporary destination beside its entry.
+the work area fits a Research window.
+
+Select the **Review placement** button in the warning, or press Tab to reach
+it and then Enter or Space. This opens **Displays** without moving windows or
+saving the layout. Use **Show** to bring an existing secondary forward when
+windows overlap. If a secondary has no connected display at launch, choose a
+temporary destination beside its entry.
 
 Automatic placement and reconnection leave the layout clean. **Save Layout**
 keeps the original assignments and maximized positions during temporary
