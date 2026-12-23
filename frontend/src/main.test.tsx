@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import health from "../../contracts/fixtures/health-mixed.json";
 import { App } from "./main";
 import { running, receipt } from "./fixtures.test-data";
 
@@ -98,6 +99,69 @@ test.each([true, false])(
     expect(view.textContent).not.toContain("Checksum 123");
     await act(async () => button("New name").click());
     expect(input.value).not.toBe(original);
+  },
+);
+
+test.each(["__proto__", "constructor", "toString"])(
+  "recovery displays the literal key %s without inherited labels",
+  async (key) => {
+    const batch = health.worker_catalog.types[2];
+    const worker = {
+      ...batch,
+      requirements: { ...batch.requirements, worker_type: key },
+    };
+    snapshot = {
+      ...health,
+      state: "running",
+      worker_catalog: {
+        types: [...health.worker_catalog.types.slice(0, 2), worker],
+      },
+    };
+    await act(async () => root.render(<App />));
+    expect(view.textContent).toContain(key + " is unavailable");
+    expect(view.textContent).toContain("CPU has reduced capacity");
+    expect(button("Run check").disabled).toBe(false);
+    expect(view.querySelector("select")!.value).toBe("cpu");
+  },
+);
+
+test.each([
+  ["provider owns a built-in key", { owner: 2 }],
+  [
+    "disabled GPU required",
+    {
+      requirements: {
+        ...health.worker_catalog.types[1].requirements,
+        worker_type: "cpu",
+      },
+    },
+  ],
+  ["missing resource declaration", { requirements: { worker_type: "cpu" } }],
+  ["unsupported owner", { owner: 91 }],
+  ["unsupported input", { accepts_input_ref: true }],
+  ["unavailable", { available: false }],
+] as const)(
+  "cannot submit when the catalog contradicts CPU capability: %s",
+  async (_, fields) => {
+    const cpu = {
+      ...health.worker_catalog.types[0],
+      recovery: null,
+      ...fields,
+    };
+    snapshot = {
+      ...running,
+      gpu_pid: 0,
+      gpu_enabled: false,
+      worker_catalog: { types: [cpu] },
+    };
+    await act(async () => root.render(<App />));
+    expect(button("Run check").disabled).toBe(true);
+    expect(button("Get receipt").disabled).toBe(false);
+    await act(async () => button("Run check").click());
+    expect(invoke).not.toHaveBeenCalledWith(
+      "operate",
+      expect.objectContaining({ action: "diagnose" }),
+    );
   },
 );
 

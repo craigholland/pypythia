@@ -5,7 +5,7 @@ import { GrafloriaFlow } from "@grafloria/react";
 import {
   executors,
   parseReceipt,
-  parseSnapshot,
+  parseRuntimeSnapshot,
   type Receipt,
   type Snapshot,
 } from "./health";
@@ -27,22 +27,24 @@ async function status(action: StatusAction) {
     label: "",
     executor: "",
   });
-  return parseSnapshot(value);
+  return parseRuntimeSnapshot(value);
 }
 
 const shortName = () => crypto.randomUUID().slice(0, 8);
-const names: Record<string, string> = {
-  cpu: "CPU",
-  gpu: "GPU",
-  extension: "Extension · CPU",
-  "extension-gpu": "Extension · GPU",
-};
+const names = new Map([
+  ["cpu", "CPU"],
+  ["gpu", "GPU"],
+  ["extension", "Extension · CPU"],
+  ["extension-gpu", "Extension · GPU"],
+]);
 function Diagram({ executor }: { executor: string }) {
-  const nodes = ["Parquet", names[executor], "PostgreSQL"].map((label, i) => ({
-    id: String(i),
-    label,
-    position: { x: i * 240, y: 30 },
-  }));
+  const nodes = ["Parquet", names.get(executor) ?? executor, "PostgreSQL"].map(
+    (label, i) => ({
+      id: String(i),
+      label,
+      position: { x: i * 240, y: 30 },
+    }),
+  );
   return (
     <div className="graph" aria-label="Diagnostic data flow">
       <GrafloriaFlow
@@ -268,7 +270,9 @@ export function App() {
               role="status"
               className="mt-4 rounded-md bg-amber-100 p-3"
             >
-              <strong>{names[worker.worker_type] ?? worker.worker_type}</strong>{" "}
+              <strong>
+                {names.get(worker.worker_type) ?? worker.worker_type}
+              </strong>{" "}
               {worker.available ? "has reduced capacity" : "is unavailable"}.{" "}
               {worker.reason}.{" "}
               {worker.retry_after_seconds
@@ -340,9 +344,9 @@ export function App() {
                   report(undefined);
                 }}
               >
-                {Object.keys(names).map((k) => (
+                {Array.from(names, ([k, label]) => (
                   <option key={k} disabled={!available.includes(k)} value={k}>
-                    {names[k]}
+                    {label}
                   </option>
                 ))}
               </select>

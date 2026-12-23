@@ -16,6 +16,7 @@ type Running = {
   gpu_configured: boolean;
   gpu_enabled: boolean;
   worker_recovery: WorkerRecovery[];
+  catalogChoices?: string[];
   provider_enabled: boolean;
   provider_ready: boolean;
   provider_status: string;
@@ -121,6 +122,78 @@ export function parseSnapshot(value: unknown): Snapshot {
   throw new Error("Invalid backend status");
 }
 
+// Only the built-in controls have a known catalog binding in this client.
+// Provider actions on legacy hosts still use their negotiated feature flags.
+function supportedControl(
+  item: Record<string, unknown>,
+  req: Record<string, unknown>,
+  snapshot: Running,
+) {
+  if (
+    item.owner !== 1 ||
+    item.available !== true ||
+    item.accepts_input_ref !== false ||
+    !text(item.label) ||
+    req.cpu_slots !== 1 ||
+    !uint32(req.memory_mib) ||
+    req.memory_mib === 0
+  )
+    return false;
+  switch (req.worker_type) {
+    case "cpu":
+      return req.gpu_slots === 0 && req.vram_mib === 0;
+    case "gpu":
+      return (
+        snapshot.gpu_enabled &&
+        req.gpu_slots === 1 &&
+        uint32(req.vram_mib) &&
+        req.vram_mib > 0
+      );
+    default:
+      return false;
+  }
+}
+
+// Keep the original snapshot validator as the 0.2.1 compatibility check.
+// An advertised catalog replaces the legacy recovery projection, even if empty.
+export function parseRuntimeSnapshot(value: unknown): Snapshot {
+  const snapshot = parseSnapshot(value);
+  if (snapshot.state !== "running" || !record(value)) return snapshot;
+  const catalog = value.worker_catalog;
+  if (catalog == null) return { ...snapshot, catalogChoices: undefined };
+  if (!record(catalog) || !Array.isArray(catalog.types))
+    throw new Error("Invalid worker catalog");
+
+  const seen = new Set<string>();
+  const catalogChoices: string[] = [];
+  const entries: WorkerRecovery[] = [];
+  for (const item of catalog.types) {
+    if (!record(item) || !record(item.requirements))
+      throw new Error("Invalid worker requirements");
+    const key = item.requirements.worker_type;
+    if (!text(key) || seen.has(key) || typeof item.available !== "boolean")
+      throw new Error("Invalid worker entry");
+    seen.add(key);
+    if (supportedControl(item, item.requirements, snapshot))
+      catalogChoices.push(key);
+    const detail = item.recovery;
+    if (detail == null) continue;
+    if (
+      !record(detail) ||
+      !text(detail.reason) ||
+      !uint32(detail.retry_after_seconds)
+    )
+      throw new Error("Invalid worker recovery");
+    entries.push({
+      worker_type: key,
+      available: item.available,
+      reason: detail.reason,
+      retry_after_seconds: detail.retry_after_seconds,
+    });
+  }
+  return { ...snapshot, worker_recovery: entries, catalogChoices };
+}
+
 function uint64(v: unknown): v is string {
   return (
     typeof v === "string" &&
@@ -157,6 +230,7 @@ export function executors(s: Snapshot) {
     choices.push("extension-gpu");
   return choices.filter(
     (type) =>
+      (s.catalogChoices === undefined || s.catalogChoices.includes(type)) &&
       !s.worker_recovery.some((w) => w.worker_type === type && !w.available),
   );
 }

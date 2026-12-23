@@ -281,6 +281,10 @@ field change. Both mutation RPCs now require the current health response's
 `launch` in `x-pythia-launch` metadata. A replacement backend rejects an old
 request until the client reconnects and verifies the new launch.
 
+The [v1 runtime contracts](docs/runtime-v1.md) define optional worker catalogs,
+resource samples and event history. Use capability presence to detect support.
+The schema alone does not enable these services.
+
 ## Live tests and optional acceleration
 
 Set `PYPYTHIA_PGBIN` as above, then run `pwsh -NoProfile -File .\tools\check.ps1 -Live`.

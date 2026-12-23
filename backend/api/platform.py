@@ -1,6 +1,7 @@
 """Translate authenticated platform calls and native diagnostic outcomes to v1."""
 
 import os
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,19 @@ from backend.domain.errors import CommitUncertain, Draining, StorageFailure, Upg
 from backend.research_engine.engine import Engine
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
+
+
+def validate_event_request(request: pb.RuntimeEventRequest) -> None:
+    """Reject malformed v1 page bounds before consulting the event journal.
+
+    Raises:
+        ValueError: The requested size or explicit cursor is invalid. A well-formed
+            older generation must reach the journal for gap reconciliation.
+    """
+    if not 1 <= request.limit <= 256:
+        raise ValueError("Expected an event limit from 1 to 256")
+    if request.HasField("after") and not re.fullmatch("[0-9a-f]{32}", request.after.generation):
+        raise ValueError("Invalid event cursor generation")
 
 
 class Platform(api.PlatformServicer):

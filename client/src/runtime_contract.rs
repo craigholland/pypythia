@@ -1,0 +1,58 @@
+//! Public fixtures exercise the generated Rust codec and the native JSON surface.
+use super::wire::{Health, RuntimeCursor, RuntimeEvent, RuntimeEventPage};
+use prost::Message;
+use serde_json::{json, Value};
+
+#[test]
+fn health_crosses_both_codecs_without_inventing_samples() {
+    let json: Value =
+        serde_json::from_str(include_str!("../../contracts/fixtures/health-mixed.json")).unwrap();
+    let health: Health = serde_json::from_value(json.clone()).unwrap();
+    let mut decoded = Health::decode(health.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), json);
+    let job = decoded.resources.as_mut().unwrap().job.as_mut().unwrap();
+    assert_eq!(job.memory_used_bytes, None);
+    job.memory_used_bytes = Some(u64::MAX);
+    let view = serde_json::to_value(&decoded).unwrap();
+    assert_eq!(
+        view["resources"]["job"]["memory_used_bytes"],
+        u64::MAX.to_string()
+    );
+    assert_eq!(serde_json::from_value::<Health>(view).unwrap(), decoded);
+}
+
+#[test]
+fn future_events_and_large_cursors_survive_the_native_boundary() {
+    let page = RuntimeEventPage {
+        next: Some(RuntimeCursor {
+            generation: "a".repeat(32),
+            sequence: u64::MAX,
+        }),
+        events: vec![RuntimeEvent {
+            sequence: u64::MAX,
+            kind: 999,
+            severity: 998,
+            occurred_at_unix_ms: 1_797_984_000_000,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let received = RuntimeEventPage::decode(page.encode_to_vec().as_slice()).unwrap();
+    let mut view = serde_json::to_value(received).unwrap();
+    assert_eq!(view["events"][0]["sequence"], u64::MAX.to_string());
+    assert_eq!(view["next"]["sequence"], u64::MAX.to_string());
+    assert_eq!(view["events"][0]["occurred_at_unix_ms"], "1797984000000");
+    assert_eq!(
+        serde_json::from_value::<RuntimeEventPage>(view.clone()).unwrap(),
+        page
+    );
+    for invalid in [
+        json!(42),
+        json!("-1"),
+        json!("01"),
+        json!("18446744073709551616"),
+    ] {
+        view["next"]["sequence"] = invalid;
+        assert!(serde_json::from_value::<RuntimeEventPage>(view.clone()).is_err());
+    }
+}
