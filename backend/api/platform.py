@@ -10,6 +10,7 @@ import grpc
 if TYPE_CHECKING:
     from backend.adapters.provider import Session
 from backend.adapters.rpc import MAJOR, authenticate, require_metadata
+from backend.domain.capacity import Capacity
 from backend.domain.diagnostic import Diagnostic, Grant
 from backend.domain.errors import CommitUncertain, Draining, StorageFailure, UpgradeRequired
 from backend.research_engine.engine import Engine
@@ -28,6 +29,30 @@ def validate_event_request(request: pb.RuntimeEventRequest) -> None:
         raise ValueError("Expected an event limit from 1 to 256")
     if request.HasField("after") and not re.fullmatch("[0-9a-f]{32}", request.after.generation):
         raise ValueError("Invalid event cursor generation")
+
+
+def _catalog(current: Capacity) -> pb.WorkerCatalog:
+    """Project every registration without disclosing process commands or credentials."""
+    issues = {item.kind: item for item in current.recovery}
+    catalog = pb.WorkerCatalog()
+    for spec in current.workers:
+        entry = catalog.types.add(
+            requirements=pb.WorkerRequirement(
+                worker_type=spec.key,
+                cpu_slots=1,
+                memory_mib=spec.memory_mib,
+                gpu_slots=int(spec.gpu),
+                vram_mib=spec.vram_mib,
+            ),
+            owner=pb.WorkerType.OWNER_PROVIDER if spec.provider else pb.WorkerType.OWNER_BUILTIN,
+            label=spec.label,
+            accepts_input_ref=spec.accepts_input_ref,
+            available=spec.key in current.available,
+        )
+        if issue := issues.get(spec.key):
+            entry.recovery.reason = issue.reason
+            entry.recovery.retry_after_seconds = issue.seconds
+    return catalog
 
 
 class Platform(api.PlatformServicer):
@@ -57,12 +82,14 @@ class Platform(api.PlatformServicer):
                     available=item.available,
                 )
                 for item in current.recovery
+                if item.kind in {"cpu", "gpu"}
             ],
             gpu_configured=current.gpu_configured,
             provider_enabled=current.provider_enabled,
             provider_ready=bool(current.features),
             provider_status=current.provider_status,
-            features=["diagnostic", *current.features],
+            features=["diagnostic"],
+            worker_catalog=_catalog(current),
             dataset=state.dataset,
             database_ready=state.database_ready,
         )

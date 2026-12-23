@@ -11,12 +11,10 @@ ledger. Leave `ENABLE_PYTHIA_CORE=false` for a standalone installation.
    `pythia_api.v1.platform_pb2_grpc` in the provider environment along with
    compatible protobuf and gRPC runtimes. Workers use `pythia_api.v1.worker_pb2`.
    Other implementations can generate from the [v1 schemas](../contracts/proto/pythia_api/v1).
-2. Set `PYPYTHIA_PROVIDER_PYTHON` to an absolute Python executable path.
-   Set `PYPYTHIA_PROVIDER_ROOT` to the absolute working directory containing
-   the provider package. The backend starts that interpreter with
-   `-B -E -s -m pythia_core.provider` in this directory.
-3. Register the [dedicated worker commands](workers.md#configure-a-host).
-   Enable `ENABLE_PYTHIA_CORE=true` for the host and both clients. Start the
+2. Have the operator apply the [provider and worker settings](workers.md#configure-a-host).
+   The backend reads a stable identity, command, working directory and worker
+   specifications at startup. A provider cannot register itself.
+3. Enable `ENABLE_PYTHIA_CORE=true` for the host and both clients. Start the
    backend. Missing installations or incompatible declarations reject startup.
 
 The host passes only Windows environment essentials (`SYSTEMROOT`, `WINDIR`,
@@ -38,7 +36,7 @@ metadata field, `authorization` (the raw token), `x-pythia-launch` and
 | Caller | RPC | Required authorization |
 | --- | --- | --- |
 | Backend | `Provider.GetCapabilities(Empty)` | Provider verifies `capability_token` and both identities before replying. |
-| Provider | `ProviderGateway.SubmitDiagnostic(ProviderSubmission)` | Backend verifies `submission_token`, both identities and the negotiated worker type. |
+| Provider | `ProviderGateway.SubmitDiagnostic(ProviderSubmission)` | Backend verifies `submission_token`, both identities and the live session. New work also needs the negotiated worker type. |
 | Desktop or CLI | `Platform` health and mutations | Separate client credential. Mutations also require the current launch from health. |
 
 Reject missing, duplicate, stale or wrong-direction credentials. Use a
@@ -51,8 +49,8 @@ account remains inside the workstation trust boundary.
 
 The backend initiates `GetCapabilities`. Return `Capabilities` with major 1,
 the received launch and instance, and the configured provider types once each
-in `features` and `workers`. Only `extension` (required) and `extension-gpu`
-(optional) are supported. Each `WorkerRequirement` declares one CPU slot and
+in `features` and `workers`. Keys and all four resource values must match
+the trusted configuration exactly. Each `WorkerRequirement` declares one CPU slot and
 a positive `memory_mib` within the job limit. CPU declares zero GPU slots
 and zero VRAM. GPU declares one GPU slot and positive `vram_mib`. Declarations
 are compatibility checks. They do not reserve memory or guarantee GPU capacity.
@@ -86,10 +84,42 @@ Concurrent identical submissions share the committed result. A different
 during execution. A new UUID needing an occupied worker type receives
 `UNAVAILABLE` if none is free. Retry the saved request when capacity returns.
 
+## Identity, upgrade and rollback
+
+The operator identity stays inside the host. Each negotiation produces a new
+grant bound to that identity. PostgreSQL stores the caller scope and provider
+identity with the immutable submission. Desktop and CLI share the desktop
+scope, even when using a provider worker. An authenticated provider may
+resubmit its exact committed request under a new grant after a type is
+retired. Keep the old key and reference bytes. A different provider or scope
+cannot receive the receipt. A revoked session cannot receive a result, even
+when another caller finishes the same work. A miss needs current dispatch
+rights. A read-only desktop lookup never dispatches.
+
+1. Stop the backend and take a consistent backup of the database and matching
+   runtime settings, requests, credentials and dataset versions. Keep the old
+   software and provider configuration with the backup. Do not copy a running
+   PostgreSQL data directory.
+2. With the backend stopped and PostgreSQL running, run
+   `python -m backend.database upgrade`. Repeat safely if interrupted.
+   Previously empty references identify desktop requests under the old v1
+   contract. Older nonempty references have no verified owner. Upgrade retains
+   them as `unverified` and denies access. Never assign them to the current
+   installation. Any later migration needs independent evidence linking each
+   original submission to a stable owner and explicit operator approval.
+3. Replace the previous worker command map and service environment settings
+   with [the current configuration](workers.md#configure-a-host). Preserve
+   the identity through upgrades and worker renames. Test with disposable
+   synthetic requests before resuming work.
+4. For rollback, stop the new backend and database. Preserve the upgraded
+   installation and any subsequent receipts separately. Restore the matched
+   pre-upgrade backup with the previous software. Never run the older gateway
+   against the upgraded ledger because it lacks caller checks.
+
 ## Verify locally
 
 Run the [live checks](../README.md#live-tests-and-optional-acceleration).
-The isolated [synthetic service](../tests/fixtures/pythia_core/provider.py)
+The isolated [synthetic service](../tests/fixtures/sample_service/provider.py)
 uses only generated bindings, gRPC and the standard library. Its test harness
 uses disposable files to trigger requests and observe responses. Those files
 are specific to the fixture. The tests verify real RPC direction checks,

@@ -8,7 +8,9 @@ An older host omits these messages and can return UNIMPLEMENTED for a new RPC.
 
 ## Discovering workers and recovery
 
-When `worker_catalog` is absent, use the v1 legacy fields. With a catalog, use
+When `worker_catalog` is absent, use legacy recovery fields and built-in
+controls. Legacy provider features alone cannot establish device requirements
+for new submissions. Keep exact saved receipts accessible. With a catalog, use
 `types` as the complete set, including registered but unavailable types. Each
 entry has a unique nonblank `requirements.worker_type`. This key is stable
 across process replacement. Labels may change. An owner enum describes the
@@ -40,9 +42,10 @@ The [mixed example](../contracts/fixtures/health-mixed.json) is a synthetic
 Health reply shared by Python, Rust and desktop tests. One CPU sibling can
 serve work and one unfamiliar type is cooling down. The old decoder still
 offers the working CPU and GPU. The new reader reports both incidents.
-The transitional controls accept only declared built-in CPU and GPU bindings
-with matching slot, memory and input requirements. A contradictory entry
-cannot enable a check. Receipt lookup stays independent of dispatch eligibility.
+With a catalog, the current controls offer eligible built-in and provider
+workers using their configured labels. Only the fallback for a host without
+a catalog limits new choices to built-ins. A contradictory entry cannot
+enable a check. Receipt lookup stays independent of dispatch eligibility.
 
 To repeat the compatibility check after the reader evolves, use a full clone
 and read both `contracts/proto/pythia_api/v1/platform.proto` and

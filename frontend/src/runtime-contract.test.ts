@@ -28,6 +28,10 @@ test.each([
   expect(executors(legacy)).toEqual(["cpu", "gpu"]);
   const current = parseRuntimeSnapshot(value);
   if (current.state !== "running") throw new Error("Expected running");
+  expect(executors(current)).toEqual(
+    batchLost ? ["cpu", "gpu"] : ["cpu", "gpu", "example-batch"],
+  );
+  expect(current.catalogLabels?.get("example-batch")).toBe("Example batch");
   expect(current.worker_recovery.map((r) => r.worker_type)).toEqual([
     ...(cpuLost ? ["cpu"] : []),
     ...(batchLost ? ["example-batch"] : []),
@@ -46,7 +50,7 @@ test("legacy choices reflect lost capacity, GPU intent and provider readiness", 
   expect(executors(parseSnapshot(blocked))).toEqual([]);
   expect(
     executors(parseSnapshot({ ...blocked, provider_ready: true })),
-  ).toEqual(["extension"]);
+  ).toEqual([]);
   expect(executors(parseSnapshot({ ...mixed, cpu_pids: [] }))).toEqual(["gpu"]);
 });
 

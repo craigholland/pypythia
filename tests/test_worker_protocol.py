@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import psutil
 import pytest
+from provider_settings import declaration, settings
 
 from backend.domain.diagnostic import Diagnostic
 from backend.workers.protocol import MAJOR, MAX_BYTES, receive, send
@@ -67,9 +68,11 @@ def test_bad_frames(bad):
 def pool(monkeypatch, tmp_path):
     monkeypatch.setenv("PYPYTHIA_RUNTIME", str(tmp_path))
     (tmp_path / "Logs").mkdir()
+    from backend.workers.launch import registry
     from backend.workers.processes import Pool
 
-    pool = Pool(True, "a" * 64, tmp_path / "fixture", {"extension": [sys.executable]})
+    config = settings(tmp_path, declaration("extension", [sys.executable, "-B"]))
+    pool = Pool("a" * 64, tmp_path / "fixture", registry(True, config, 4096))
     try:
         yield pool
     finally:
@@ -106,8 +109,8 @@ def test_only_registered_commands(pool, bad):
     from backend.workers.launch import registry
 
     with pytest.raises(ValueError):
-        registry(True, bad)
-    assert "extension" not in registry(False, bad)
+        registry(True, bad, 4096)
+    assert "extension" not in registry(False, bad, 4096).types
     with pytest.raises(ValueError, match="Unregistered"):
         pool.add("unregistered")
     with pytest.raises(ValueError, match="Unknown executor"):

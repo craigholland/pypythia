@@ -39,11 +39,17 @@ class Synthetic(api.ProviderServicer):
                     else grpc.StatusCode.FAILED_PRECONDITION
                 )
                 context.abort(code, "Provider authorization failed")
-        workers = [pb.WorkerRequirement(worker_type="extension", cpu_slots=1, memory_mib=256)]
+        workers = [
+            pb.WorkerRequirement(
+                worker_type="basalt" if Path("renamed").exists() else "quartz",
+                cpu_slots=1,
+                memory_mib=256,
+            )
+        ]
         if Path("gpu").exists():
             workers.append(
                 pb.WorkerRequirement(
-                    worker_type="extension-gpu",
+                    worker_type="prism",
                     cpu_slots=1,
                     memory_mib=512,
                     gpu_slots=1,

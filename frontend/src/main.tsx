@@ -31,20 +31,16 @@ async function status(action: StatusAction) {
 }
 
 const shortName = () => crypto.randomUUID().slice(0, 8);
-const names = new Map([
+const builtins = new Map([
   ["cpu", "CPU"],
   ["gpu", "GPU"],
-  ["extension", "Extension · CPU"],
-  ["extension-gpu", "Extension · GPU"],
 ]);
 function Diagram({ executor }: { executor: string }) {
-  const nodes = ["Parquet", names.get(executor) ?? executor, "PostgreSQL"].map(
-    (label, i) => ({
-      id: String(i),
-      label,
-      position: { x: i * 240, y: 30 },
-    }),
-  );
+  const nodes = ["Parquet", executor, "PostgreSQL"].map((label, i) => ({
+    id: String(i),
+    label,
+    position: { x: i * 240, y: 30 },
+  }));
   return (
     <div className="graph" aria-label="Diagnostic data flow">
       <GrafloriaFlow
@@ -84,6 +80,7 @@ export function App() {
   const online = s.state === "running";
   const reason = online ? null : s.reason;
   const available = online ? executors(s) : [];
+  const names = (online && s.catalogLabels) || builtins;
   const gpuEnabled = online && s.gpu_enabled;
   const lookupReady =
     online && s.database_ready && /^[a-zA-Z0-9_-]{1,60}$/.test(label);
@@ -271,7 +268,7 @@ export function App() {
               className="mt-4 rounded-md bg-amber-100 p-3"
             >
               <strong>
-                {names.get(worker.worker_type) ?? worker.worker_type}
+                {builtins.get(worker.worker_type) ?? worker.worker_type}
               </strong>{" "}
               {worker.available ? "has reduced capacity" : "is unavailable"}.{" "}
               {worker.reason}.{" "}
@@ -304,7 +301,7 @@ export function App() {
             Run check uses the selected worker. Get receipt reads the saved
             result by request name.
           </p>
-          <Diagram executor={selection} />
+          <Diagram executor={names.get(selection) ?? selection} />
           <form
             className="flex flex-wrap items-end gap-3"
             onSubmit={(e) => {
@@ -344,6 +341,11 @@ export function App() {
                   report(undefined);
                 }}
               >
+                {!names.has(selection) && (
+                  <option value={selection} disabled>
+                    {selection} (unavailable)
+                  </option>
+                )}
                 {Array.from(names, ([k, label]) => (
                   <option key={k} disabled={!available.includes(k)} value={k}>
                     {label}

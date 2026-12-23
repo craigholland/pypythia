@@ -194,10 +194,18 @@ def upgrade():
     """Preserve existing client receipts when upgrading the diagnostic ledger."""
     from backend.adapters.runtime import connection
 
-    with connection() as db:
+    # Older gateways required a nonempty reference and desktop calls had none.
+    # Never assign an old provider row to a newly installed operator identity.
+    with connection() as db, db.transaction():
         db.execute(
-            "ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS input_ref bytea NOT NULL DEFAULT ''"
+            "ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS input_ref bytea NOT NULL DEFAULT '', "
+            "ADD COLUMN IF NOT EXISTS caller_scope text, ADD COLUMN IF NOT EXISTS provider_id text"
         )
+        db.execute(
+            "UPDATE diagnostics SET caller_scope = CASE WHEN octet_length(input_ref)=0 "
+            "THEN 'desktop' ELSE 'unverified' END WHERE caller_scope IS NULL"
+        )
+        db.execute("ALTER TABLE diagnostics ALTER COLUMN caller_scope SET NOT NULL")
 
 
 def main():

@@ -22,6 +22,30 @@ fn health_crosses_both_codecs_without_inventing_samples() {
 }
 
 #[test]
+fn only_new_requests_require_current_availability() {
+    use super::{validate_inputs, validate_new_executor};
+    let mut health: Health =
+        serde_json::from_str(include_str!("../../contracts/fixtures/health-mixed.json")).unwrap();
+    let key = "example-batch";
+    assert!(validate_inputs(key, &health.dataset).is_ok());
+    assert!(validate_new_executor(&health, key).is_err());
+    health.worker_catalog.as_mut().unwrap().types[2].available = true;
+    assert!(validate_new_executor(&health, key).is_ok());
+    health.provider_ready = false;
+    assert!(validate_new_executor(&health, key).is_err());
+    health.provider_ready = true;
+    let entry = &mut health.worker_catalog.as_mut().unwrap().types[2];
+    entry.requirements.as_mut().unwrap().gpu_slots = 1;
+    assert!(validate_new_executor(&health, key).is_err());
+    health.worker_catalog = None;
+    assert!(validate_new_executor(&health, key).is_err());
+    assert!(validate_new_executor(&health, "cpu").is_ok());
+    for invalid in ["../worker", "C:\\worker.exe", "", "-flag", &"a".repeat(129)] {
+        assert!(validate_inputs(invalid, &health.dataset).is_err());
+    }
+}
+
+#[test]
 fn future_events_and_large_cursors_survive_the_native_boundary() {
     let page = RuntimeEventPage {
         next: Some(RuntimeCursor {

@@ -36,7 +36,7 @@ def main():
     storage = Storage.configured(settings)
     version = read("active.json")["version"]
     dataset = fixture.resolve(storage.datasets, version)
-    host = Host(version, dataset, flag == "true", settings.get("worker_commands"), applied // 2**20)
+    host = Host(version, dataset, flag == "true", settings.get("provider"), applied // 2**20)
     try:
         run(Engine(version, ledger, host), host, settings)
     finally:

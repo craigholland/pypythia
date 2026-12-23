@@ -38,7 +38,7 @@ def test_busy_worker(tmp_path, monkeypatch):
 
 def exercise(stub, headers, version, proof, db):
     submit = stub.SubmitDiagnostic
-    first = dict(submission_id=str(uuid4()), dataset=version, executor="extension")
+    first = dict(submission_id=str(uuid4()), dataset=version, executor="quartz")
     other = first | {"submission_id": str(uuid4())}
     pause, trace = proof.with_suffix(".pause"), proof.with_suffix(".dispatch")
     with pytest.raises(grpc.RpcError) as absent:
@@ -98,11 +98,11 @@ def exercise(stub, headers, version, proof, db):
     # Simulate another writer winning after a miss but before our final INSERT.
     from backend.adapters import ledger
 
-    task = Diagnostic(receipt.submission_id, version, "extension")
+    task = Diagnostic(receipt.submission_id, version, "quartz")
     assert task.retry(ledger.commit(Stored(task, Receipt(1, 2, 3)))) == Receipt(
         receipt.row_count, receipt.checksum, receipt.worker_pid
     )
-    changed = Diagnostic(task.key, version, "extension", b"changed")
+    changed = Diagnostic(task.key, version, "quartz", b"changed")
     with pytest.raises(ValueError, match="another request"):
         changed.retry(ledger.commit(Stored(changed, Receipt(1, 2, 3))))
     assert db.execute("SELECT count(*) FROM diagnostics").fetchone() == (2,)

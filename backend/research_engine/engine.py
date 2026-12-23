@@ -6,7 +6,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 
 from backend.domain.capacity import Capacity
-from backend.domain.diagnostic import Diagnostic, Grant, Receipt, Stored
+from backend.domain.diagnostic import Caller, Diagnostic, Grant, Receipt, Stored
 from backend.domain.errors import Draining
 from backend.research_engine.contracts import Executors, Receipts
 
@@ -28,7 +28,7 @@ class Engine:
         self.dataset = dataset
         self.receipts = receipts
         self.executors = executors
-        self.pending: dict[str, tuple[Diagnostic, Future[Receipt]]] = {}
+        self.pending: dict[str, tuple[Diagnostic, Caller, Future[Receipt]]] = {}
         self.pending_lock = threading.Lock()
         self.draining = False
 
@@ -48,10 +48,10 @@ class Engine:
             raise Draining("Session unavailable")
         return active
 
-    def _lookup(self, task: Diagnostic) -> Receipt | None:
+    def _lookup(self, task: Diagnostic, caller: Caller) -> Receipt | None:
         """Validate every input against the committed binding, including on a writer race."""
         saved = self.receipts.lookup(task.key)
-        return task.retry(saved) if saved is not None else None
+        return task.retry(saved, caller) if saved is not None else None
 
     def receipt(self, task: Diagnostic) -> Receipt | None:
         """Look up a client's exact request, never joining, creating or dispatching work.
@@ -65,8 +65,7 @@ class Engine:
         """
         self._require_current(None)
         task.validate()
-        task.authorize(None)
-        return self._lookup(task)
+        return self._lookup(task, task.caller(None))
 
     def submit(
         self,
@@ -94,24 +93,26 @@ class Engine:
         """
         self._require_current(grant)
         task.validate()
-        task.authorize(grant)
-        result = self._submit_once(task, grant, time_left)
+        caller = task.caller(grant)
+        result = self._submit_once(task, caller, grant, time_left)
         if grant is not None:
             self._require_current(grant)
         return result
 
-    def _submit_once(self, task: Diagnostic, grant: Grant | None, time_left) -> Receipt:
+    def _submit_once(
+        self, task: Diagnostic, caller: Caller, grant: Grant | None, time_left
+    ) -> Receipt:
         """Claim before lookup so a delayed miss cannot race a completed local submission."""
         with self.pending_lock:
             pending = self.pending.get(task.key)
             if pending is None:
                 future: Future[Receipt] = Future()
-                self.pending[task.key] = task, future
+                self.pending[task.key] = task, caller, future
         if pending is not None:
-            original, shared = pending
-            if task != original:
+            original, owner, shared = pending
+            if task != original or caller != owner:
                 # The first caller might itself be replaying incorrect inputs.
-                saved = self._lookup(task)
+                saved = self._lookup(task, caller)
                 if saved is not None:
                     return saved
                 raise ValueError("Submission ID already used for another request")
@@ -120,17 +121,17 @@ class Engine:
             return shared.result(timeout=timeout)
 
         try:
-            result = self._lookup(task)
+            result = self._lookup(task, caller)
             if result is None:
                 task.require_active(self.dataset)
                 active = self._require_current(grant)
-                if task.executor.startswith("extension"):
-                    if grant is None:
-                        active = self.executors.grant
-                    if active is None or task.executor not in active.features:
-                        raise RuntimeError("Required capability unavailable")
+                worker = self.executors.registry.get(task.executor)
+                if grant is None and worker is not None and worker.provider:
+                    active = self.executors.grant
+                task.authorize_dispatch(worker, grant, active)
                 computed = self.executors.compute(task)
-                result = task.retry(self.receipts.commit(Stored(task, computed)))
+                winner = self.receipts.commit(Stored(task, computed, caller))
+                result = task.retry(winner, caller)
         except BaseException as exc:
             future.set_exception(exc)
             raise
