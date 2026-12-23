@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { parseRuntimeSnapshot, type Snapshot } from "./health";
+import { parseRuntimeSnapshot, receiptTime, type Snapshot } from "./health";
 
-export type Observation = Snapshot | { state: "connecting"; reason: null };
+export type Observation = (Snapshot | { state: "connecting"; reason: null }) & {
+  receivedAt: bigint;
+};
 
 // The native application owns startup, transport, polling, and message order.
 // This effect only attaches a view and validates observations at the IPC boundary.
@@ -10,6 +12,7 @@ export function useRuntime(): Observation {
   const [observation, set] = useState<Observation>({
     state: "connecting",
     reason: null,
+    receivedAt: 0n,
   });
   useEffect(() => {
     let active = true;
@@ -22,7 +25,7 @@ export function useRuntime(): Observation {
       } catch (error) {
         snapshot = { state: "unavailable", reason: String(error) };
       }
-      set(snapshot);
+      set({ ...snapshot, receivedAt: receiptTime(value) });
       if (first) {
         first = false;
         void invoke("mounted", { snapshot }).catch(console.error);

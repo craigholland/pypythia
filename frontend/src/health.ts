@@ -5,7 +5,7 @@ type WorkerRecovery = {
   available: boolean;
 };
 
-type ResourceSample = {
+export type ResourceSample = {
   observed_at_unix_ms: string;
   utilization_percent: number | null;
   memory_used_bytes: string | null;
@@ -19,7 +19,9 @@ type Confirmation = {
   kind: "backend_stopped" | "backend_failed";
 };
 
-type Running = {
+export type Worker = { label: string; ready: boolean; gpu: boolean };
+
+export type Running = {
   event_feed?: { available: boolean; history_incomplete: boolean } | null;
   state: "running";
   contract_major: 1;
@@ -31,8 +33,7 @@ type Running = {
   gpu_configured: boolean;
   gpu_enabled: boolean;
   worker_recovery: WorkerRecovery[];
-  catalogChoices?: string[];
-  catalogLabels?: Map<string, string>;
+  catalog?: Map<string, Worker>;
   provider_enabled: boolean;
   provider_ready: boolean;
   provider_status: string;
@@ -92,7 +93,10 @@ function recovery(v: unknown): v is WorkerRecovery {
   );
 }
 
-function running(v: unknown): v is Omit<Running, "resources" | "event_feed"> & {
+function running(v: unknown): v is Omit<
+  Running,
+  "resources" | "event_feed" | "catalog"
+> & {
   history_incomplete?: unknown;
   event_feed?: unknown;
 } {
@@ -192,6 +196,8 @@ export function parseSnapshot(value: unknown): Snapshot {
     };
     // Ignore any stale offline identity on a live health response.
     if ("transition" in status) delete status.transition;
+    // The projected map is client-owned. Never trust a similarly named extension.
+    if ("catalog" in status) delete status.catalog;
     if (!("resources" in value)) return status;
     const r = value.resources;
     return {
@@ -268,14 +274,11 @@ export function parseRuntimeSnapshot(value: unknown): Snapshot {
   const snapshot = parseSnapshot(value);
   if (snapshot.state !== "running" || !record(value)) return snapshot;
   const catalog = value.worker_catalog;
-  if (catalog == null)
-    return { ...snapshot, catalogChoices: undefined, catalogLabels: undefined };
+  if (catalog == null) return snapshot;
   if (!record(catalog) || !Array.isArray(catalog.types))
     throw new Error("Invalid worker catalog");
 
-  const seen = new Set<string>();
-  const catalogChoices: string[] = [];
-  const catalogLabels = new Map<string, string>();
+  const types = new Map<string, Worker>();
   const entries: WorkerRecovery[] = [];
   for (const item of catalog.types) {
     if (!record(item) || !record(item.requirements))
@@ -284,14 +287,15 @@ export function parseRuntimeSnapshot(value: unknown): Snapshot {
     if (
       !text(key) ||
       !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(key) ||
-      seen.has(key) ||
+      types.has(key) ||
       typeof item.available !== "boolean"
     )
       throw new Error("Invalid worker entry");
-    seen.add(key);
-    catalogLabels.set(key, text(item.label) ? item.label : key);
-    if (supportedControl(item, item.requirements, snapshot))
-      catalogChoices.push(key);
+    types.set(key, {
+      label: text(item.label) ? item.label : key,
+      ready: supportedControl(item, item.requirements, snapshot),
+      gpu: item.requirements.gpu_slots === 1,
+    });
     const detail = item.recovery;
     if (detail == null) continue;
     if (
@@ -310,8 +314,7 @@ export function parseRuntimeSnapshot(value: unknown): Snapshot {
   return {
     ...snapshot,
     worker_recovery: entries,
-    catalogChoices,
-    catalogLabels,
+    catalog: types,
   };
 }
 
@@ -340,15 +343,46 @@ export function parseReceipt(value: unknown): Receipt {
   throw new Error("Invalid diagnostic receipt");
 }
 
+// Older desktop builds do not attach a publication time to the observation.
+export function receiptTime(value: unknown): bigint {
+  if (record(value) && uint64(value.desktop_received_at_unix_ms))
+    return BigInt(value.desktop_received_at_unix_ms);
+  return BigInt(Date.now());
+}
+
+// Separate ready capacity from the database prerequisite for submission.
+export function workers(s: Running): Map<string, Worker> {
+  if (s.catalog) return s.catalog;
+  // Older hosts lack device attributes for provider features.
+  const builtins = new Map<string, Worker>();
+  for (const [key, count] of [
+    ["cpu", s.cpu_pids.length],
+    ["gpu", s.gpu_pid],
+  ] as const) {
+    builtins.set(key, {
+      label: key.toUpperCase(),
+      gpu: key === "gpu",
+      ready:
+        count > 0 &&
+        !s.worker_recovery.some((w) => w.worker_type === key && !w.available),
+    });
+  }
+  return builtins;
+}
+
+export function gpuStatus(s: Running) {
+  if (!s.gpu_configured) return "Unconfigured";
+  if (!s.gpu_enabled) return "Off";
+  const types = workers(s);
+  if (Array.from(types.values()).some((w) => w.gpu && w.ready)) return "Ready";
+  if (s.worker_recovery.some((w) => types.get(w.worker_type)?.gpu))
+    return "Recovering";
+  return "Unavailable";
+}
+
 export function executors(s: Snapshot) {
   if (s.state !== "running" || !s.database_ready) return [];
-  if (s.catalogChoices !== undefined) return s.catalogChoices;
-  // Older hosts lack device attributes for provider features.
-  const choices: string[] = [];
-  if (s.cpu_pids.length) choices.push("cpu");
-  if (s.gpu_pid) choices.push("gpu");
-  return choices.filter(
-    (type) =>
-      !s.worker_recovery.some((w) => w.worker_type === type && !w.available),
-  );
+  return Array.from(workers(s))
+    .filter(([, worker]) => worker.ready)
+    .map(([key]) => key);
 }

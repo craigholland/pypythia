@@ -65,6 +65,26 @@ fn one_open_and_serial_monitor_across_concurrent_windows_and_remounts() {
 }
 
 #[test]
+fn sample_receipt_time_belongs_to_publication_and_survives_replay() {
+    let (runtime, calls, replies) = desktop();
+    let (_, primary) = view(&runtime, "main");
+    assert_eq!(calls.recv_timeout(WAIT).unwrap(), "open");
+    let sample = json!({
+        "state":"running","resources":{"machine":{"utilization_percent":0}},
+        "desktop_received_at_unix_ms":"1"
+    });
+    replies.send(Ok(sample)).unwrap();
+    let published = primary.recv_timeout(WAIT).unwrap();
+    let stamp = published["desktop_received_at_unix_ms"].as_str().unwrap();
+    assert!(stamp.parse::<u64>().unwrap() > 1);
+    assert_eq!(calls.recv_timeout(WAIT).unwrap(), "status");
+    let (_, secondary) = view(&runtime, "secondary");
+    assert_eq!(secondary.recv_timeout(WAIT).unwrap(), published);
+    runtime.shutdown();
+    replies.send(Err("done".into())).unwrap();
+}
+
+#[test]
 fn late_startup_and_poll_cannot_replace_new_launch_or_explicit_stop() {
     let (runtime, calls, replies) = desktop();
     let (_, messages) = view(&runtime, "main");

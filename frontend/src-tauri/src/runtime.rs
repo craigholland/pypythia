@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::ipc::Channel;
 
@@ -21,8 +21,16 @@ struct Connection {
 impl Connection {
     // Tauri channels order messages per view. Serialize replay with publication.
     fn publish(&mut self, reply: Reply) {
-        let snapshot =
+        let mut snapshot =
             reply.unwrap_or_else(|reason| json!({"state":"unavailable","reason":reason}));
+        // Classify samples at native receipt. Replaying to a later subscriber
+        // must not reset that clock or make identical observations disagree.
+        if snapshot["state"] == "running" && snapshot["resources"].is_object() {
+            let received = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            snapshot["desktop_received_at_unix_ms"] = json!(received.as_millis().to_string());
+        }
         self.views
             .retain(|_, channel| channel.send(snapshot.clone()).is_ok());
         self.latest = Some(snapshot);

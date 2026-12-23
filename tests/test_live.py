@@ -333,12 +333,18 @@ def test_gpu(live):
     cpu = cli("start")
     enabled = cli("gpu-on")
     try:
+        mounted = webview()
+        assert mounted["launch"] == cpu["launch"] and not mounted["provider_enabled"]
+        assert mounted["gpu_enabled"] and mounted["gpu_pid"] == enabled["gpu_pid"] > 0
         gpu = cli("diagnose", "accelerator", "gpu")
         assert gpu["worker_pid"] == enabled["gpu_pid"]
         assert gpu["checksum"] == cli("diagnose", "control")["checksum"]
     finally:
         after = cli("gpu-off")
     assert after["cpu_pids"] == cpu["cpu_pids"] and not psutil.pid_exists(enabled["gpu_pid"])
+    released = webview()
+    assert released["launch"] == cpu["launch"] and not released["gpu_enabled"]
+    assert released["gpu_pid"] == after["gpu_pid"] == 0
     assert cli("receipt", "accelerator") == gpu
     assert not cli("status")["gpu_enabled"]
 

@@ -94,7 +94,12 @@ def test_captured_health_reaches_cli_and_webview(live):
         try:
             write("state.json", dict(state="running", launch=captured.launch))
             snapshot = cli("status")["resources"]
-            _assert_resources(snapshot, webview()["resources"])
+            mounted = webview()
+            _assert_resources(snapshot, mounted["resources"])
+            assert mounted["launch"] == captured.launch
+            assert int(mounted["desktop_received_at_unix_ms"]) >= int(
+                snapshot["machine"]["observed_at_unix_ms"]
+            )
             for name in ("job", "machine", "gpu"):
                 if not captured.resources.HasField(name):
                     assert snapshot[name] is None

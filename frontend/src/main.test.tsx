@@ -134,8 +134,12 @@ test.each(["__proto__", "constructor", "toString"])(
       },
     };
     await act(async () => root.render(<App />));
-    expect(view.textContent).toContain(key + " is unavailable");
-    expect(view.textContent).toContain("CPU has reduced capacity");
+    expect(view.textContent).toContain(
+      "Example batch (" + key + ") is unavailable",
+    );
+    expect(view.textContent).toContain(
+      "Built-in CPU worker has reduced capacity",
+    );
     expect(button("Run check").disabled).toBe(false);
     expect(view.querySelector("select")!.value).toBe("cpu");
   },
@@ -231,9 +235,11 @@ test("a failed GPU can be released without disabling other types", async () => {
   };
   await act(async () => root.render(<App />));
   expect(view.textContent).toContain(
-    "GPU is unavailable. Recovery attempt failed. Automatic retry in 54s.",
+    "Built-in GPU worker is unavailable. Recovery attempt failed. Automatic retry in 54s.",
   );
-  expect(view.textContent).toContain("CPU has reduced capacity");
+  expect(view.textContent).toContain(
+    "Built-in CPU worker has reduced capacity",
+  );
   expect(view.textContent).toContain("Waiting for a replacement");
   expect(button("Run check").disabled).toBe(false);
   expect(
@@ -244,12 +250,37 @@ test("a failed GPU can be released without disabling other types", async () => {
       .disabled,
   ).toBe(false);
   expect(view.textContent).toContain("Compute node");
+  expect(view.querySelector(".worker-title")?.textContent).toContain(
+    "GPU readiness · Ready",
+  );
   await act(async () => button("Release GPU").click());
   expect(invoke).toHaveBeenCalledWith(
     "operate",
     expect.objectContaining({ action: "gpu-off" }),
   );
 });
+
+test.each(["receipt", "error"])(
+  "a late %s from another launch cannot change the new session",
+  async (result) => {
+    await act(async () => root.render(<App />));
+    await act(async () => button("New name").click());
+    const label = view.querySelector("input")!.value;
+    await act(async () => button("Get receipt").click());
+    await act(async () =>
+      receive({ ...running, launch: "b".repeat(32), backend_pid: 203 }),
+    );
+    await act(async () => {
+      if (result === "receipt") pending.resolve(receipt);
+      else pending.reject(new Error("Lookup failed"));
+    });
+    expect(view.textContent).toContain("PID 203");
+    expect(view.textContent).not.toMatch(/Checksum|Lookup failed/);
+    expect(view.querySelector("input")!.value).toBe(label);
+    expect(button("Get receipt").disabled).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(3);
+  },
+);
 
 test("conflict survives refresh and native updates until corrected", async () => {
   await act(async () => root.render(<App />));

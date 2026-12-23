@@ -1,3 +1,4 @@
+import { SystemStatus, Resources } from "./Vitals";
 import { Icon, type SymbolName } from "./Icon";
 import { timeframes, type Section, type View } from "./profile";
 import type { Observation } from "./runtime";
@@ -124,59 +125,18 @@ function Overview({
               Runtime Diagnostics <Icon name="Arrow" />
             </button>
           </h2>
-          <dl>
-            <div>
-              <dt>Backend</dt>
-              <dd className={online ? "good" : "attention"}>{s.state}</dd>
-            </div>
-            <div>
-              <dt>PostgreSQL</dt>
-              <dd>
-                {online
-                  ? s.database_ready
-                    ? "Ready"
-                    : "Offline"
-                  : "Unavailable"}
-              </dd>
-            </div>
-            <div>
-              <dt>Provider</dt>
-              <dd>{online ? s.provider_status : "Unavailable"}</dd>
-            </div>
-          </dl>
+          <SystemStatus snapshot={s} />
           {!online && s.reason && <p className="attention">{s.reason}</p>}
         </section>
         <section className="panel system">
           <h2>
             <Icon name="Processor" />
             Computational Resources
+            <button onClick={diagnostics}>
+              Sample details <Icon name="Arrow" />
+            </button>
           </h2>
-          <dl>
-            <div>
-              <dt>CPU workers</dt>
-              <dd className="mono">
-                {online ? s.cpu_pids.length : "Unavailable"}
-              </dd>
-            </div>
-            <div>
-              <dt>GPU worker</dt>
-              <dd>
-                {online
-                  ? s.gpu_pid
-                    ? "Active"
-                    : s.gpu_enabled
-                      ? "Recovering"
-                      : s.gpu_configured
-                        ? "Idle"
-                        : "Unconfigured"
-                  : "Unavailable"}
-              </dd>
-            </div>
-            <div>
-              <dt>Memory usage</dt>
-              <dd>Unavailable</dd>
-            </div>
-          </dl>
+          <Resources snapshot={s} />
         </section>
         <section className="panel">
           <h2>
