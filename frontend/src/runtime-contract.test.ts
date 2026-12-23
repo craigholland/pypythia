@@ -1,7 +1,14 @@
 import { expect, test } from "vitest";
 import fixture from "../../contracts/fixtures/health-mixed.json";
 import { running } from "./fixtures.test-data";
-import { executors, parseRuntimeSnapshot, parseSnapshot } from "./health";
+import {
+  executors,
+  gpuStatus,
+  parseRuntimeSnapshot,
+  parseSnapshot,
+  receiptTime,
+} from "./health";
+import { reading } from "./readings";
 
 const mixed = { ...fixture, state: "running" };
 const [cpu, gpu, batch] = mixed.worker_catalog.types;
@@ -31,7 +38,7 @@ test.each([
   expect(executors(current)).toEqual(
     batchLost ? ["cpu", "gpu"] : ["cpu", "gpu", "example-batch"],
   );
-  expect(current.catalogLabels?.get("example-batch")).toBe("Example batch");
+  expect(current.catalog?.get("example-batch")?.label).toBe("Example batch");
   expect(current.worker_recovery.map((r) => r.worker_type)).toEqual([
     ...(cpuLost ? ["cpu"] : []),
     ...(batchLost ? ["example-batch"] : []),
@@ -94,6 +101,63 @@ test("invalid keyed recovery cannot silently override legacy state", () => {
       parseRuntimeSnapshot({ ...mixed, worker_catalog: { types } }),
     ).toThrow();
   }
+});
+
+test("only validated requirements can advertise GPU readiness, with built-in fallback on legacy hosts", () => {
+  for (const [snapshot, expected] of [
+    [running, "Ready"],
+    [{ ...running, gpu_pid: 0, gpu_enabled: false }, "Off"],
+    [
+      { ...running, gpu_pid: 0, gpu_enabled: false, gpu_configured: false },
+      "Unconfigured",
+    ],
+    [
+      {
+        ...running,
+        gpu_pid: 0,
+        catalog: { xyz: { ready: true, gpu: true } },
+        catalogChoices: ["xyz"],
+        unknown: 1,
+      },
+      "Unavailable",
+    ],
+    [{ ...mixed, worker_catalog: { types: [] } }, "Unavailable"],
+    [
+      { ...mixed, worker_catalog: { types: [{ ...gpu, owner: 3 }] } },
+      "Unavailable",
+    ],
+    [
+      { ...mixed, worker_catalog: { types: [{ ...cpu, label: "GPU" }] } },
+      "Unavailable",
+    ],
+  ] as const) {
+    const value = parseRuntimeSnapshot(snapshot);
+    if (value.state !== "running") throw new Error("Expected running");
+    expect(gpuStatus(value)).toBe(expected);
+    expect(executors(value)).not.toContain("xyz");
+  }
+});
+
+test("age uses the exact native decimal time, isolates a bad clock and respects the three-second boundary", () => {
+  const time = receiptTime({ desktop_received_at_unix_ms: "9007199254740993" });
+  const at = (age: bigint) =>
+    reading(
+      { ...mixed.resources.machine, observed_at_unix_ms: String(time - age) },
+      time,
+    );
+  expect(at(3000n)).toMatchObject({ stale: false, load: "0%", memory: "0 B" });
+  expect(at(3001n)?.stale).toBe(true);
+  expect(at(-1n)).toMatchObject({ stale: true, age: "Clock mismatch" });
+  expect(
+    reading(
+      {
+        ...mixed.resources.machine,
+        utilization_percent: 0.001,
+        memory_limit_bytes: "0",
+      },
+      time,
+    ),
+  ).toMatchObject({ load: "<0.1%", capacity: "0 B", share: null });
 });
 
 test("scoped telemetry preserves exact measured zeros and isolates malformed counters", () => {

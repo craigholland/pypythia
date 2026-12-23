@@ -3,6 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { running } from "./fixtures.test-data";
+import mixed from "../../contracts/fixtures/health-mixed.json";
 import { App } from "./main";
 import { parseProfile, type Edit } from "./profile";
 import { parseLayout } from "./displays";
@@ -78,6 +79,13 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const observers = new Map<number, (value: unknown) => void>();
+let latest: unknown;
+async function publish(snapshot: unknown) {
+  latest = snapshot;
+  await act(async () => {
+    for (const receive of observers.values()) receive(snapshot);
+  });
+}
 const roots = new Map<HTMLElement, Root>();
 const defaults = {
   view: { section: "Overview", timeframe: null },
@@ -132,6 +140,7 @@ async function f11(target: Element) {
 }
 
 beforeEach(() => {
+  latest = running;
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   HTMLDialogElement.prototype.showModal = function () {
@@ -157,7 +166,7 @@ beforeEach(() => {
     if (cmd === "desktop_profile") return desktop(args.change);
     if (cmd === "subscribe") {
       observers.set(args.updates.id, args.updates.onmessage);
-      args.updates.onmessage(running);
+      args.updates.onmessage(latest);
     }
     if (cmd === "unsubscribe") observers.delete(args.id);
   });
@@ -215,7 +224,15 @@ test("one retained view per destination, with honest empty regions", async () =>
     const view = main.querySelector(".view:not([hidden])")!;
     expect(view).toBe(views[index]);
     if (name === "Overview") {
-      expect(view.textContent).toContain("Memory usageUnavailable");
+      expect(view.querySelectorAll(".deck .panel")).toHaveLength(6);
+      expect(view.textContent).toContain("MachineUnavailable");
+      expect(view.textContent).toContain("ProviderDisabled");
+      expect(view.textContent).toContain("Requires the optional provider.");
+      expect(view.textContent).toContain("No active experiments");
+      expect(view.textContent).toContain("No recent research");
+      expect(view.textContent).toContain(
+        "Historical import is planned for 0.4.0.",
+      );
     } else if (name === "Markets") {
       expect(
         Array.from(view.querySelectorAll(".chart .mono"), (a) => a.textContent),
@@ -270,6 +287,142 @@ test("simultaneous mounts observe the same runtime without polling or sharing na
   await act(async () => roots.get(other)!.render(<App primary={false} />));
   expect(observers.size).toBe(2);
   expect(main.querySelector("[aria-current]")?.textContent).toBe("Markets");
+});
+
+test("a later subscriber replays the same scoped samples with the same freshness in every view", async () => {
+  const zero = mixed.resources.machine;
+  const time = Number(zero.observed_at_unix_ms);
+  vi.setSystemTime(time);
+  const snapshot = {
+    ...running,
+    desktop_received_at_unix_ms: String(time),
+    resources: {
+      machine: zero,
+      job: {
+        ...mixed.resources.job,
+        observed_at_unix_ms: String(time - 3001),
+        memory_limit_bytes: "18446744073709551615",
+      },
+      gpu: {
+        ...zero,
+        observed_at_unix_ms: String(time - 3000),
+        utilization_percent: 12.471655328798185,
+      },
+    },
+  };
+  latest = snapshot;
+  const main = await mount();
+  await act(async () => vi.advanceTimersByTime(3500));
+  const other = await mount(false);
+  for (const view of [main, other]) {
+    const [machine, job, gpu] = view.querySelectorAll(".overview .scope");
+    expect(machine.textContent).toContain("CPU0%Physical RAM0 BTotal32 GiB");
+    expect(machine.querySelectorAll("meter")).toHaveLength(2);
+    expect(job.textContent).toContain("Stale");
+    expect(job.textContent).toContain("CommittedUnavailableJob limit16 EiB");
+    expect(job.querySelector("meter")).toBeNull();
+    expect(gpu.textContent).toContain("Utilization12.5%");
+    const footer = view.querySelector("footer")!;
+    expect(footer.textContent).toContain("Machine CPU 0%");
+    expect(footer.textContent).toContain("Machine RAM 0 B");
+    expect(footer.textContent).toContain("GPU Ready · Device 12.5%");
+    expect(footer.textContent).not.toMatch(/Stale|experiment/i);
+    await click(button(footer, "Machine CPU 0%"));
+    expect(view.querySelector("dialog")?.getAttribute("aria-label")).toBe(
+      view === main ? "Settings" : "Runtime Diagnostics",
+    );
+    expect(view.querySelector("dialog")?.textContent).toContain(
+      "18446744073709551615 B",
+    );
+    expect(view.querySelector("dialog")?.textContent).toContain(
+      "12.471655328798185%",
+    );
+    expect(button(view, "Get receipt").disabled).toBe(false);
+  }
+  await publish({
+    ...snapshot,
+    desktop_received_at_unix_ms: String(time + 3500),
+  });
+  for (const view of [main, other])
+    expect(view.querySelectorAll("footer .attention")).toHaveLength(3);
+  await publish({ ...running, launch: "b".repeat(32) });
+  for (const view of [main, other]) {
+    expect(view.querySelector("footer")?.textContent).toContain(
+      "Machine CPU Unavailable",
+    );
+    expect(view.querySelector(".scope details")).toBeNull();
+  }
+});
+
+test("catalog-only GPU follows a newly named worker through cooldown, recovery and provider loss", async () => {
+  const main = await mount();
+  const other = await mount(false);
+  await click(button(main, "Runtime Diagnostics"));
+  await click(button(other, "Markets"));
+  await click(button(other, "Backend running"));
+  const [cpu, gpu, provider] = mixed.worker_catalog.types;
+  const type = {
+    ...provider,
+    requirements: { ...gpu.requirements, worker_type: "render-2" },
+    label: "Compute node",
+  };
+  for (const [ready, lost, expected] of [
+    [true, false, "Ready"],
+    [false, false, "Recovering"],
+    [true, false, "Ready"],
+    [false, true, "Unavailable"],
+    [true, false, "Ready"],
+  ] as const) {
+    await publish({
+      ...mixed,
+      state: "running",
+      gpu_pid: 0,
+      provider_ready: !lost,
+      provider_status: lost ? "disconnected" : "ready",
+      worker_catalog: {
+        types: [
+          cpu,
+          {
+            ...type,
+            available: ready,
+            recovery: ready || lost ? null : type.recovery,
+          },
+        ],
+      },
+    });
+    for (const view of [main, other]) {
+      expect(view.querySelector("footer")?.textContent).toContain(
+        "GPU " + expected + " · Device Unavailable",
+      );
+      expect(view.querySelector("footer")?.textContent).toContain(
+        lost ? "Provider Disconnected" : "Provider Ready",
+      );
+      for (const area of view.querySelectorAll(".overview, .diagnostics")) {
+        expect(area.querySelector(".worker-title")?.textContent).toContain(
+          "GPU readiness · " + expected,
+        );
+        expect(
+          area.querySelectorAll('.workers dt[title="render-2"]'),
+        ).toHaveLength(1);
+      }
+      expect(view.querySelector('option[value="render-2"]')?.textContent).toBe(
+        "Compute node",
+      );
+      expect(
+        view.querySelector<HTMLOptionElement>('option[value="render-2"]')
+          ?.disabled,
+      ).toBe(!ready);
+      expect(
+        view.textContent?.includes(
+          "Compute node (render-2) is unavailable. cooldown. Automatic retry in 30s.",
+        ),
+      ).toBe(!ready && !lost);
+      expect(button(view, "Run check").disabled).toBe(false);
+    }
+  }
+  expect(other.querySelector("nav [aria-current]")?.textContent).toBe(
+    "Markets",
+  );
 });
 
 test("F11 affects only its own window and restores its panels and keyboard focus", async () => {

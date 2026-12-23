@@ -1,3 +1,4 @@
+import { SystemStatus, Resources } from "./Vitals";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
@@ -6,7 +7,7 @@ import { useRuntime, type Observation } from "./runtime";
 import { Workspace } from "./Workspace";
 import { useProfile } from "./profile";
 import { GrafloriaFlow } from "@grafloria/react";
-import { executors, parseReceipt, type Receipt } from "./health";
+import { executors, parseReceipt, workers, type Receipt } from "./health";
 import "./style.css";
 
 type StatusAction =
@@ -17,6 +18,13 @@ const builtins = new Map([
   ["cpu", "CPU"],
   ["gpu", "GPU"],
 ]);
+
+function recoveryName(key: string, names: Map<string, string>) {
+  const label = names.get(key) ?? key;
+  if (builtins.has(key)) return "Built-in " + label + " worker";
+  return label === key ? key : label + " (" + key + ")";
+}
+
 function Diagram({ executor }: { executor: string }) {
   const nodes = ["Parquet", executor, "PostgreSQL"].map((label, i) => ({
     id: String(i),
@@ -76,21 +84,44 @@ function ConnectedWorkspace({
 }
 
 export function Diagnostics({ s }: { s: Observation }) {
-  const [error, showError] = useState("");
-  const [busy, working] = useState(false);
-  const [selection, choose] = useState(
-    () => localStorage.getItem("executor") ?? "cpu",
-  );
-  const [label, rename] = useState(
+  // A launch change invalidates pending replies and results, while the user's
+  // request and worker selection survive an outage or backend restart.
+  const worker = useState(() => localStorage.getItem("executor") ?? "cpu");
+  const request = useState(
     () => localStorage.getItem("request") ?? shortName(),
   );
+  return (
+    <DiagnosticSession
+      key={s.state === "running" ? s.launch : "offline"}
+      s={s}
+      worker={worker}
+      request={request}
+    />
+  );
+}
+
+type Field = [string, (value: string) => void];
+
+function DiagnosticSession({
+  s,
+  worker: [selection, choose],
+  request: [label, rename],
+}: {
+  s: Observation;
+  worker: Field;
+  request: Field;
+}) {
+  const [error, showError] = useState("");
+  const [busy, working] = useState(false);
   const [receipt, report] = useState<Receipt>();
   const locked = useRef(false);
   const generation = useRef(0);
   const online = s.state === "running";
   const reason = online ? null : s.reason;
   const available = online ? executors(s) : [];
-  const names = (online && s.catalogLabels) || builtins;
+  const names = online
+    ? new Map(Array.from(workers(s), ([key, w]) => [key, w.label]))
+    : builtins;
   const gpuEnabled = online && s.gpu_enabled;
   const lookupReady =
     online && s.database_ready && /^[a-zA-Z0-9_-]{1,60}$/.test(label);
@@ -140,23 +171,6 @@ export function Diagnostics({ s }: { s: Observation }) {
     },
     [],
   );
-  const metrics = [
-    ["CPU workers", online ? s.cpu_pids.length : "—"],
-    [
-      "GPU",
-      !online
-        ? "—"
-        : s.gpu_pid
-          ? "Active"
-          : gpuEnabled
-            ? "Recovering"
-            : s.gpu_configured
-              ? "Idle"
-              : "Unconfigured",
-    ],
-    ["PostgreSQL", !online ? "—" : s.database_ready ? "Ready" : "Offline"],
-    ["Provider", online ? s.provider_status : "—"],
-  ];
   return (
     <div className="diagnostics">
       <div>
@@ -223,9 +237,7 @@ export function Diagnostics({ s }: { s: Observation }) {
               role="status"
               className="mt-4 rounded-md bg-amber-100 p-3"
             >
-              <strong>
-                {builtins.get(worker.worker_type) ?? worker.worker_type}
-              </strong>{" "}
+              <strong>{recoveryName(worker.worker_type, names)}</strong>{" "}
               {worker.available ? "has reduced capacity" : "is unavailable"}.{" "}
               {worker.reason}.{" "}
               {worker.retry_after_seconds
@@ -233,13 +245,9 @@ export function Diagnostics({ s }: { s: Observation }) {
                 : "Waiting for a replacement to report ready."}
             </div>
           ))}
-        <section className="metrics grid grid-cols-4">
-          {metrics.map(([name, value]) => (
-            <div key={name}>
-              <span className="caption">{name}</span>
-              <strong>{value}</strong>
-            </div>
-          ))}
+        <section aria-label="Services, workers and resources">
+          <SystemStatus snapshot={s} />
+          <Resources snapshot={s} exact />
         </section>
         <section>
           <div className="flex items-center justify-between gap-3">
@@ -254,8 +262,8 @@ export function Diagnostics({ s }: { s: Observation }) {
             )}
           </div>
           <p>
-            Run check uses the selected worker. Get receipt reads the saved
-            result by request name.
+            Run check uses synthetic data on the selected worker. Get receipt
+            reads the saved result by request name.
           </p>
           <Diagram executor={names.get(selection) ?? selection} />
           <form

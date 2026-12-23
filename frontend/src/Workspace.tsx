@@ -1,3 +1,5 @@
+import { gpuStatus } from "./health";
+import { services, reading } from "./readings";
 import {
   useEffect,
   useLayoutEffect,
@@ -32,6 +34,9 @@ function StatusBar({
   open: () => void;
 }) {
   const online = s.state === "running";
+  const { provider, database } = services(s);
+  const machine = reading(online ? s.resources?.machine : null, s.receivedAt);
+  const gpu = reading(online ? s.resources?.gpu : null, s.receivedAt);
   return (
     <footer className="statusbar">
       <button onClick={open}>
@@ -40,30 +45,24 @@ function StatusBar({
       </button>
       <button onClick={open}>
         <Icon name="Database" />
-        PostgreSQL{" "}
-        {online ? (s.database_ready ? "ready" : "offline") : "unavailable"}
+        PostgreSQL {database}
       </button>
-      <button onClick={open}>
-        Provider {online ? s.provider_status : "unavailable"}
-      </button>
+      <button onClick={open}>Provider {provider}</button>
       <span className="spacer" />
       <button onClick={open}>
         <Icon name="Processor" />
-        CPU workers {online ? s.cpu_pids.length : "—"}
+        Machine CPU {machine?.load ?? "Unavailable"}
+        {machine?.stale && <span className="attention">Stale</span>}
       </button>
       <button onClick={open}>
-        GPU{" "}
-        {online
-          ? s.gpu_pid
-            ? "active"
-            : s.gpu_enabled
-              ? "recovering"
-              : s.gpu_configured
-                ? "idle"
-                : "unconfigured"
-          : "—"}
+        GPU {online ? gpuStatus(s) : "Unavailable"} · Device{" "}
+        {gpu?.load ?? "Unavailable"}
+        {gpu?.stale && <span className="attention">Stale</span>}
       </button>
-      <button onClick={open}>Memory —</button>
+      <button onClick={open}>
+        Machine RAM {machine?.memory ?? "Unavailable"}
+        {machine?.stale && <span className="attention">Stale</span>}
+      </button>
       <Clock preferences={preferences} />
       <span className="mono">v{version}</span>
     </footer>
@@ -225,6 +224,7 @@ export function Workspace({
   const workspace = useRef<HTMLDivElement>(null);
   const exit = useRef<HTMLButtonElement>(null);
   const restore = useRef<HTMLElement | null>(null);
+  const direct = !primary && panel === "Runtime Diagnostics";
   const diagnostics = () => open("Runtime Diagnostics");
   useEffect(() => {
     if (!state) return;
@@ -317,17 +317,21 @@ export function Workspace({
         </button>
       )}
       {panel && (
-        <Panel name={panel} busy={busy} close={() => open(null)}>
-          {state.warning &&
-            (panel === "Runtime Diagnostics" || panel === "Notifications") && (
-              <div className="attention" role="alert">
-                {state.warning}
-              </div>
-            )}
-          {panel === "Runtime Diagnostics" ? (
+        <Panel
+          name={primary && panel === "Runtime Diagnostics" ? "Settings" : panel}
+          busy={busy}
+          close={() => open(null)}
+        >
+          {state.warning && (direct || panel === "Notifications") && (
+            <div className="attention" role="alert">
+              {state.warning}
+            </div>
+          )}
+          {direct ? (
             children
-          ) : panel === "Settings" || panel === "Displays" ? (
+          ) : panel !== "Notifications" ? (
             <Settings
+              diagnostics={panel === "Runtime Diagnostics"}
               displays={panel === "Displays"}
               arrangement={displays}
               profile={state}

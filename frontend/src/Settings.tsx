@@ -178,6 +178,7 @@ function Displays({
 }
 
 export function Settings({
+  diagnostics,
   displays,
   arrangement,
   profile,
@@ -187,6 +188,7 @@ export function Settings({
   setBusy,
   children,
 }: {
+  diagnostics: boolean;
   displays: boolean;
   arrangement: DisplaysState;
   profile: Profile;
@@ -196,7 +198,9 @@ export function Settings({
   setBusy: (v: boolean) => void;
   children: ReactNode;
 }) {
-  const [page, show] = useState<Page>(displays ? "Displays" : "General");
+  const [page, show] = useState<Page>(
+    diagnostics ? "Runtime Diagnostics" : displays ? "Displays" : "General",
+  );
   const [draft, update] = useState(profile.preferences);
   const [message, report] = useState("");
   const dirty = Object.keys(draft).some(

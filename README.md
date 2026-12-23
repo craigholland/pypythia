@@ -369,6 +369,26 @@ It can be busy while the GPU worker is off. A missing reading is unavailable.
 Check each observation time before using it. Byte counts and timestamps are
 exact decimal strings. No diagnostic or GPU activation is needed to read them.
 
+**Research Overview** shows service and worker status beside the three scopes.
+Machine CPU and backend job CPU both use whole-machine capacity as their
+denominator. Job memory is committed memory against the configured job limit.
+The status bar shows machine CPU, machine RAM in use and device utilization.
+GPU readiness describes worker capacity separately. One eligible GPU type in
+the catalog is enough, even if the built-in GPU worker is recovering. Older
+hosts without a catalog show built-in capacity. Provider disabled is a normal
+state. A lost connection to an enabled provider appears separately.
+
+The desktop marks each scope stale if its sample was over three seconds old
+when the native application received it. A window opened later uses that same
+receipt time. A future timestamp shows a clock mismatch. Missing readings show
+**Unavailable**, while measured zeros display as `0%` or `0 B`. Select any
+health item on the status bar for **Runtime Diagnostics** in Settings. Secondary
+windows open the same diagnostics directly. Expand **Sample details** for the
+UTC observation, decimal timestamp, utilization and exact byte counters.
+**Get receipt** reads by saved request name even when the selected worker is
+unavailable. A miss leaves the request unsubmitted. Diagnostic checks never
+populate the research panels or market data inventory.
+
 ## Live tests and optional acceleration
 
 Set `PYPYTHIA_PGBIN` as above, then run `pwsh -NoProfile -File .\tools\check.ps1 -Live`.

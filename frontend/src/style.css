@@ -203,6 +203,8 @@ nav [aria-current] {
 .statusbar {
   border-top: 1px solid var(--line);
   min-height: 2.2rem;
+  flex-wrap: wrap;
+  row-gap: 0.3rem;
   padding: 0 0.45rem;
   font-size: 0.8rem;
   overflow-x: auto;
@@ -210,7 +212,7 @@ nav [aria-current] {
 }
 .statusbar button,
 .statusbar .mono {
-  padding: 0.16rem 0.84rem;
+  padding: 0.16rem 0.65rem;
   border-radius: 0;
   border-right: 1px solid var(--line);
 }
@@ -259,7 +261,7 @@ i {
   display: grid;
   gap: 1rem;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: minmax(14rem, 1.5fr) repeat(2, minmax(8rem, 1fr));
+  grid-template-rows: minmax(23rem, 2.6fr) repeat(2, minmax(7rem, 1fr));
 }
 .panel {
   display: flex;
@@ -298,29 +300,127 @@ i {
   color: var(--amber);
   padding: 0.5rem 1rem;
 }
-.system dl {
-  flex: 1;
-  display: grid;
-  grid-template-rows: repeat(3, 1fr);
-  padding: 0 1.18rem;
+.panel.system {
+  border-color: #31505d;
 }
-.system dl > div {
+.system h2 {
+  background: linear-gradient(105deg, #142c36, var(--panel));
+}
+.system > :is(dl, .worker-title, .resources) {
+  margin: 0 1.15rem;
+}
+.services,
+.workers,
+.resources {
+  display: flex;
+  flex-direction: column;
+}
+.services {
+  flex: 3;
+}
+.workers {
+  flex: 2;
+}
+.resources {
+  flex: 1;
+}
+.services > div,
+.workers > div,
+.worker-title,
+.scope-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.65rem;
+  overflow-wrap: anywhere;
+}
+.services > div,
+.workers > div,
+.worker-title {
+  flex: 1;
   min-height: 2.6rem;
 }
-.system dl > div + div {
+.services dd,
+.workers dd {
+  text-align: right;
+}
+.services dd {
+  text-transform: capitalize;
+}
+.services i {
+  margin-right: 0.6rem;
+}
+.services > div + div,
+.workers > div + div,
+.scope + .scope {
   border-top: 1px solid var(--line);
 }
-.system dt {
+.services dt,
+.workers dt,
+.workers .mono,
+.worker-title span,
+.scope {
   color: var(--muted);
 }
-.system dd {
-  text-transform: capitalize;
+.worker-title,
+.diagnostics .scope:first-child {
+  border-top: 1px solid #355163;
+}
+.worker-title span,
+.scope-title span {
+  font-size: 0.84rem;
+}
+.worker-title strong,
+.scope-title b {
+  color: var(--ink);
+}
+.scope {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.65rem 0;
+}
+.scope dl {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 1rem;
   overflow-wrap: anywhere;
-  text-align: right;
+}
+.scope dt,
+.scope details {
+  font-size: 0.84rem;
+}
+.scope dd {
+  color: var(--ink);
+  font:
+    1.05rem Consolas,
+    monospace;
+  margin: 0.18rem 0;
+}
+.scope meter {
+  width: 100%;
+  height: 0.42rem;
+  display: block;
+}
+.scope meter::-webkit-meter-bar {
+  height: 0.32rem;
+  border: 0;
+  background: var(--line);
+}
+.scope meter::-webkit-meter-optimum-value {
+  background: var(--teal);
+}
+.scope div:nth-child(2) meter::-webkit-meter-optimum-value {
+  background: var(--purple);
+}
+.scope summary {
+  cursor: pointer;
+  color: var(--teal);
+}
+.scope .mono {
+  overflow-wrap: anywhere;
 }
 .empty,
 .region,
@@ -795,13 +895,6 @@ dialog[aria-label="Displays"] {
   background: #382b1b;
   overflow-wrap: anywhere;
 }
-.metrics {
-  gap: 1rem;
-}
-.metrics strong {
-  display: block;
-  overflow-wrap: anywhere;
-}
 .diagnostics button:enabled:hover,
 .preferences button:enabled:hover {
   border-color: var(--teal);
@@ -878,7 +971,6 @@ label {
     width: 1.7rem;
   }
   .statusbar {
-    flex-wrap: wrap;
     row-gap: 0.4rem;
     padding: 0.4rem;
     font-size: 0.76rem;
@@ -902,6 +994,12 @@ label {
   .statusbar .spacer {
     display: none;
   }
+  .system h2 {
+    flex-wrap: wrap;
+  }
+  .scope dl {
+    gap: 0.5rem;
+  }
   .panel h2 {
     padding: 0 0.7rem;
   }
@@ -910,5 +1008,16 @@ label {
   }
   .panel h2 button .symbol {
     display: none;
+  }
+}
+@media (max-width: 760px) {
+  .deck {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-auto-rows: minmax(7rem, 1fr);
+  }
+  .mast {
+    flex-wrap: wrap;
+    padding: 0.5rem 0;
   }
 }
