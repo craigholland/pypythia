@@ -98,9 +98,14 @@ Navigation and the selected Markets timeframe resume automatically. **Save
 Layout** records the current sections as the new starting point. **Restore
 Saved Layout** clears navigation and selection overrides. Confirm **Restore
 Defaults** to replace the layout with one Overview window. Both actions keep
-preferences and notification read history. A missing assignment can use a
-temporary display without replacing its original mapping. Use **Refresh
-displays** after reconnecting a monitor.
+preferences and notification read history.
+
+PyPythia matches saved windows to active monitors. Windows can still list a
+disconnected monitor on the same adapter. PyPythia skips those inactive entries.
+If the primary window's display is missing, it shares an available display
+with the existing secondary window when both fit. Temporary placement keeps
+the saved assignments. Reconnect the monitor to restore them. Use **Refresh
+displays** if Windows is slow to report the change.
 
 The primary **Notifications** bell and **Settings → Notifications** show
 the same in-app history. A count indicates unread events. An exclamation

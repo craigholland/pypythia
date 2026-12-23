@@ -229,3 +229,80 @@ fn narrow_screen_keeps_both_labels_and_places_the_primary_last() {
     assert_eq!(calls, ["research-right", "main"]);
     assert!(!scene.dirty());
 }
+
+#[cfg(windows)]
+mod monitor_identity {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::{
+        DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_ATTACHED,
+    };
+
+    fn enumerate(monitors: &[(bool, &str)]) -> Option<String> {
+        placement::active_device(|index, info| {
+            assert_eq!(info.cb as usize, std::mem::size_of::<DISPLAY_DEVICEW>());
+            let Some(&(active, id)) = monitors.get(index as usize) else {
+                return false;
+            };
+            info.StateFlags = DISPLAY_DEVICE_ATTACHED;
+            if active {
+                info.StateFlags |= DISPLAY_DEVICE_ACTIVE;
+            }
+            for (unit, value) in info.DeviceID.iter_mut().zip(id.encode_utf16()) {
+                *unit = value;
+            }
+            true
+        })
+    }
+
+    #[test]
+    fn inactive_first_keeps_designer_on_the_remaining_monitor() {
+        let mut scene = saved();
+        let mut right = display("right", 0, 1.5);
+        right.device = enumerate(&[(false, "physical-left"), (true, "physical-right")]);
+        apply(&mut scene, vec![portrait(), right.clone()]);
+        let layout = scene.project();
+        assert!(layout.windows[0].missing && !layout.windows[1].missing);
+        assert!(layout
+            .windows
+            .iter()
+            .all(|row| row.display.as_deref() == Some("right")));
+        let main = scene.slots["main"].actual.as_ref().unwrap();
+        let designer = scene.slots["research-right"].actual.as_ref().unwrap();
+        assert!(main.x + main.width as i32 <= designer.x);
+        assert!(!scene.dirty());
+
+        apply(
+            &mut scene,
+            vec![display("left", -2560, 1.), right, portrait()],
+        );
+        for slot in scene.slots.values() {
+            assert_eq!(slot.actual.as_ref(), Some(&slot.saved.placement));
+        }
+        assert!(!scene.dirty());
+    }
+
+    #[test]
+    fn active_first_and_later_active_entries_keep_their_own_ids() {
+        let current = (true, "left");
+        let stale = (false, "disconnected");
+        for order in [vec![current, stale], vec![stale, stale, current]] {
+            assert_eq!(enumerate(&order).as_deref(), Some("left"));
+        }
+        assert_eq!(enumerate(&[(true, ""), current]).as_deref(), Some("left"));
+    }
+
+    #[test]
+    fn no_usable_active_id_does_not_revive_an_inactive_monitor() {
+        assert_eq!(enumerate(&[]), None);
+        assert_eq!(enumerate(&[(true, "")]), None);
+        assert_eq!(enumerate(&[(true, &"x".repeat(128))]), None);
+        assert_eq!(enumerate(&[(false, "left"), (true, "")]), None);
+        assert_eq!(enumerate(&[(false, "right")]), None);
+        let malformed = placement::active_device(|index, info| {
+            info.StateFlags = DISPLAY_DEVICE_ACTIVE;
+            info.DeviceID[0] = 0xd800; // Unpaired UTF-16 surrogate.
+            index == 0
+        });
+        assert_eq!(malformed, None);
+    }
+}
