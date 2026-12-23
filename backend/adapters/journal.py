@@ -72,13 +72,17 @@ class Position:
     @classmethod
     def resume(cls, db: sqlite3.Connection, generation: str, sequence: int) -> Position:
         """Check replacement before comparing numbers belonging to different generations."""
-        current, high, floor = db.execute("SELECT generation,high,floor FROM history").fetchone()
+        current, high, floor, expired = db.execute(
+            "SELECT generation,high,floor,expired_through FROM history"
+        ).fetchone()
         if generation != current:
             return cls(current, floor, "replaced")
         if sequence < 0 or sequence > high:
             raise ValueError("Cursor outside journal range")
-        if sequence < floor:
-            return cls(current, floor, "expired")
+        if sequence < expired:
+            # Concurrent producers can commit in a different order from observation.
+            # Warn about holes without skipping retained entries before the last hole.
+            return cls(current, max(sequence, floor), "expired")
         return cls(current, sequence)
 
 
@@ -90,7 +94,7 @@ class Journal:
         self.path: Path = control("events.sqlite3")
         self.warning = control("history-incomplete")
 
-    def replace_damaged(self) -> Path:
+    def replace_damaged(self, archive: Callable[[], None]) -> Path:
         """Replace only proven corruption under both runtime locks, keeping the original bytes."""
         # Never classify a permissions error, hot rollback journal or lock as corruption.
         if any(Path(str(self.path) + suffix).exists() for suffix in ("-journal", "-wal", "-shm")):
@@ -117,6 +121,9 @@ class Journal:
         candidate.path = backup.with_suffix(".pending")
         if not candidate.persist((gap,), gap.occurred_at_unix_ms):
             raise ValueError("Cannot initialize replacement. Original retained.")
+        # Clear old-generation confirmations first. A crash before the swap
+        # leaves the damaged file and warning in place for an explicit retry.
+        archive()
         candidate.path.replace(self.path)
         return backup
 
@@ -128,7 +135,8 @@ class Journal:
         """Create the journal atomically under the caller's immediate transaction."""
         db.execute("""CREATE TABLE IF NOT EXISTS history (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-            generation TEXT NOT NULL, high INTEGER NOT NULL, floor INTEGER NOT NULL
+            generation TEXT NOT NULL, high INTEGER NOT NULL, floor INTEGER NOT NULL,
+            expired_through INTEGER NOT NULL
         )""")
         db.execute("""CREATE TABLE IF NOT EXISTS events (
             sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE,
@@ -136,7 +144,7 @@ class Journal:
             component TEXT NOT NULL, severity TEXT NOT NULL,
             kind TEXT NOT NULL, worker_type TEXT NOT NULL
         )""")
-        db.execute("INSERT OR IGNORE INTO history VALUES (1, ?, 0, 0)", (secrets.token_hex(16),))
+        db.execute("INSERT OR IGNORE INTO history VALUES (1, ?, 0, 0, 0)", (secrets.token_hex(16),))
 
     def persist(
         self, transitions: tuple[Transition, ...], now_ms: int, *, expire: bool = False
@@ -156,6 +164,12 @@ class Journal:
                     if item.occurred_at_unix_ms >= cutoff:
                         self._append(db, item)
                 if expire:
+                    db.execute(
+                        """UPDATE history SET expired_through =
+                        MAX(expired_through, COALESCE((SELECT MAX(sequence) FROM events
+                        WHERE occurred_at_unix_ms < ?), 0))""",
+                        (cutoff,),
+                    )
                     db.execute("DELETE FROM events WHERE occurred_at_unix_ms < ?", (cutoff,))
                     db.execute("""UPDATE history SET floor =
                         COALESCE((SELECT MIN(sequence)-1 FROM events), high)""")
@@ -218,18 +232,20 @@ class Writer:
         self.journal = journal
         self.clock = clock
         self.interval = interval
-        self.pending: Queue[Transition | None] = Queue(maxsize=256)
+        self.pending: Queue[tuple[Transition, threading.Event] | None] = Queue(maxsize=256)
         self.incomplete = threading.Event()
         self.stopping = threading.Event()
         self.thread = threading.Thread(target=self._run, name="runtime-journal", daemon=True)
         self.thread.start()
 
-    def publish(self, item: Transition) -> None:
-        """Keep event production independent of disk latency and reader locks."""
+    def publish(self, item: Transition) -> threading.Event:
+        """Return a nonblocking acknowledgment set only after the transaction commits."""
+        committed = threading.Event()
         try:
-            self.pending.put_nowait(item)
+            self.pending.put_nowait((item, committed))
         except Full:
             self.incomplete.set()
+        return committed
 
     def close(self) -> None:
         """Drain accepted observations within a bounded grace period during teardown."""
@@ -242,7 +258,9 @@ class Writer:
         self.thread.join(timeout=0.25)
         if self.thread.is_alive():
             self.incomplete.set()
-            self.journal.mark_incomplete()
+            # The same volume can stall both SQLite and the warning sidecar.
+            # Never run either kind of I/O on the shutdown caller.
+            threading.Thread(target=self.journal.mark_incomplete, daemon=True).start()
 
     def _run(self) -> None:
         """Retry briefly with unchanged identities and maintain retention on a monotonic timer."""
@@ -262,8 +280,11 @@ class Writer:
                 pass
             due = time.monotonic() >= deadline
             if batch or due:
+                transitions = tuple(item for item, _ in batch)
                 for attempt in range(3):
-                    if self.journal.persist(tuple(batch), self.clock(), expire=due):
+                    if self.journal.persist(transitions, self.clock(), expire=due):
+                        for _, committed in batch:
+                            committed.set()
                         if due:
                             deadline = time.monotonic() + self.interval
                         break

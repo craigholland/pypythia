@@ -233,8 +233,12 @@ confirm a stop. The event RPC remains unadvertised until paging is available.
 History expires after 90 days on startup and hourly while running, including
 idle periods. Each process queues up to 256 pending observations. A writer
 waits up to 25 ms per SQLite lock attempt, tries at most three times and has
-250 ms to drain on shutdown. The last confirmed supervisor transition is
-reconciled by ID on the next launch or repair. A lost worker event cannot be
+250 ms to drain on shutdown. The next launch or repair
+reconciles the latest supervisor confirmation and up to 32 unacknowledged
+predecessors by ID. Overflow leaves an independent warning. Expiry can leave
+a hole between retained sequences when two producers commit out of time
+order. Cursors before that hole see an expiry gap without losing earlier
+retained events. A lost worker event cannot be
 reconstructed from a later health sample.
 
 If `status` shows `history_incomplete: true`, consult the local runtime logs.

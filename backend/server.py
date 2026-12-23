@@ -32,23 +32,30 @@ def main():
         f"pid={os.getpid()} launch={current['launch']} job_memory_limit_bytes={applied}",
         flush=True,
     )
+    with closing(Writer(Journal())) as writer:
+        serve(current, settings, applied, writer)
+
+
+def serve(current: dict, settings: dict, applied: int, writer: Writer):
+    """Compose registered executors for one launch and drain them before the writer."""
+
+    def observe(kind: str, worker_type: str):
+        """Bind runtime observations to this launch without passing process details."""
+        writer.publish(observed(kind, current["launch"], worker_type))
+
     flag = os.getenv("ENABLE_PYTHIA_CORE", "false").lower()
     if flag not in ("true", "false"):
         raise ValueError("ENABLE_PYTHIA_CORE must be true or false")
     storage = Storage.configured(settings)
     version = read("active.json")["version"]
     dataset = fixture.resolve(storage.datasets, version)
-    with closing(Writer(Journal())) as writer:
-
-        def observe(kind: str, worker_type: str):
-            """Bind runtime observations to this launch without passing process details."""
-            writer.publish(observed(kind, current["launch"], worker_type))
-
-        host = Host(
-            version, dataset, flag == "true", settings.get("provider"), applied // 2**20, observe
-        )
-        with closing(host):
-            run(Engine(version, ledger, host), host, settings)
+    host = Host(
+        version, dataset, flag == "true", settings.get("provider"), applied // 2**20, observe
+    )
+    try:
+        run(Engine(version, ledger, host), host, settings)
+    finally:
+        host.close()
 
 
 if __name__ == "__main__":

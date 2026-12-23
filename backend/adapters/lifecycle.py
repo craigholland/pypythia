@@ -4,6 +4,7 @@ import os
 import secrets
 import subprocess as sp
 import sys
+import threading
 import time
 from contextlib import closing
 from dataclasses import asdict
@@ -44,40 +45,71 @@ class Recorder:
         "stopped": "backend_stopped",
     }
 
+    MAX_PENDING = 32
+
     def __init__(self, writer: Writer, previous: dict):
-        """Replay the last confirmation in case termination preceded the SQLite commit."""
+        """Retry the unacknowledged prefix before replaying the latest confirmation."""
         self.writer = writer
+        if previous.get("history_incomplete") is True:
+            self.writer.incomplete.set()
         self.last: Transition | None = None
+        self.pending: list[tuple[Transition, threading.Event]] = []
+        pending = previous.get("pending_transitions", [])
+        if not isinstance(pending, list) or len(pending) > self.MAX_PENDING:
+            self._gap()
+        else:
+            for item in pending:
+                self._restore(item)
         if "transition" in previous:
-            try:
-                item = Transition(**previous["transition"])
-                if item.kind not in self.KINDS.values() or (
-                    previous.get("state") != "starting"
-                    and (
-                        self.KINDS.get(previous.get("state", "")) != item.kind
-                        or previous.get("launch") != item.launch
-                    )
-                ):
-                    raise ValueError("Unexpected confirmation")
-            except ValueError, TypeError:
-                writer.incomplete.set()
-            else:
-                self.last = item
-                self.writer.publish(item)
+            self.last = self._restore(previous["transition"], previous)
+
+    def _gap(self):
+        """Signal a lost confirmation before replacing its only durable record."""
+        self.writer.incomplete.set()
+
+    def _restore(self, raw, current: dict | None = None) -> Transition | None:
+        """Reject corrupted state without forwarding arbitrary details into history."""
+        try:
+            item = Transition(**raw)
+            if item.kind not in self.KINDS.values():
+                raise ValueError("Unexpected confirmation")
+            if (
+                current
+                and current.get("state") != "starting"
+                and (
+                    self.KINDS.get(current.get("state", "")) != item.kind
+                    or current.get("launch") != item.launch
+                )
+            ):
+                raise ValueError("Mismatched confirmation")
+        except ValueError, TypeError:
+            self._gap()
+            return None
+        self.pending.append((item, self.writer.publish(item)))
+        return item
 
     def record(self, status: str, launch: str, **extra):
-        """Flush the stable identity first. Starting carries the prior confirmation forward."""
+        """Flush confirmations before queueing. Keep predecessors until positive acknowledgment."""
         kind = self.KINDS.get(status)
         changed = not self.last or (self.last.kind, self.last.launch) != (kind, launch)
         if kind and changed:
             self.last = observed(kind, launch)
+        self.pending = [(item, ack) for item, ack in self.pending if not ack.is_set()]
+        if len(self.pending) > self.MAX_PENDING:
+            self._gap()
+            self.pending = self.pending[-self.MAX_PENDING :]
+        if self.writer.incomplete.is_set():
+            extra["history_incomplete"] = True
+        older = [asdict(item) for item, _ in self.pending if item != self.last]
+        if older:
+            extra["pending_transitions"] = older
         if self.last:
             confirmation = asdict(self.last)
             del confirmation["worker_type"]
             extra["transition"] = confirmation
         write("state.json", dict(state=status, launch=launch, supervisor=os.getpid(), **extra))
         if kind and changed and self.last:
-            self.writer.publish(self.last)
+            self.pending.append((self.last, self.writer.publish(self.last)))
         event(status, **extra)
 
 
@@ -222,13 +254,18 @@ def replace_journal(current: dict):
         with backend:
             if state() != current or current["state"] != "stopped":
                 raise SystemExit("Confirm stopped state before journal replacement.")
+
+            def archive():
+                """Retire the old generation's confirmations before publishing the new one."""
+                current.pop("transition", None)
+                current.pop("pending_transitions", None)
+                current["history_incomplete"] = True
+                write("state.json", current)
+
             try:
-                backup = Journal().replace_damaged()
+                backup = Journal().replace_damaged(archive)
             except (ValueError, OSError) as exc:
                 raise SystemExit(str(exc)) from exc
-            # An old confirmation belongs to the archived generation.
-            current.pop("transition", None)
-            write("state.json", current)
             print(f"Replaced damaged journal. Retained {backup.name}. History incomplete.")
 
 

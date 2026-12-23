@@ -262,3 +262,132 @@ else:
         assert left.wait(15) == right.wait(15) == 0
     rows = snapshot(journal)[1]
     assert [r[0] for r in rows] == list(range(1, 51)) and len({r[1] for r in rows}) == 50
+
+
+def test_interior_expiry_alerts_without_skipping_survivors(journal):
+    batch = tuple(
+        replace(LOSS, event_id=f"{i:032x}", occurred_at_unix_ms=NOW + offset)
+        for i, offset in enumerate((1, 0, 2))
+    )
+    assert journal.persist(batch, NOW + 2)
+    for _ in range(2):
+        assert journal.persist((), NOW + 1 + RETENTION_MS, expire=True)
+    (generation, high, floor), rows = snapshot(journal)
+    assert (high, floor) == (3, 0) and [index for index, _ in rows] == [1, 3]
+    with closing(sqlite3.connect(journal.path)) as db:
+        assert Position.resume(db, generation, 0) == Position(generation, 0, "expired")
+        assert Position.resume(db, generation, 1) == Position(generation, 1, "expired")
+        assert Position.resume(db, generation, 2) == Position(generation, 2)
+
+
+def test_interrupted_repair_retains_earlier_uncommitted_failure(journal):
+    import subprocess
+    import sys
+
+    from backend.adapters.lifecycle import Recorder, state
+
+    (journal.path.parent.parent / "Logs").mkdir()
+    assert journal.persist((), int(time.time() * 1000))
+    program = """
+import os,sys,threading
+from backend.adapters.lifecycle import Recorder,control,state,take_lock
+from backend.adapters.journal import Writer,Journal
+Writer._run = lambda self: threading.Event().wait(15)
+enqueue = Writer.publish
+def interrupt(self,item):
+    if item.kind == sys.argv[1]:
+        os._exit(71)
+    return enqueue(self,item)
+Writer.publish = interrupt
+if sys.argv[1] == 'backend_failed':
+    with take_lock('supervisor'):
+        Recorder(Writer(Journal()),state()).record("failed","a"*32)
+else:
+    control("reset")
+"""
+    confirmations = []
+    for kind in ["backend_failed", "backend_stopped"]:
+        assert (
+            subprocess.run([sys.executable, "-B", "-c", program, kind], timeout=10).returncode == 71
+        )
+        item = state()["transition"]
+        assert item["kind"] == kind
+        confirmations.append(item["event_id"])
+    assert not records(journal)
+    with closing(Writer(journal)) as writer:
+        recorder = Recorder(writer, state())
+        for _, ack in recorder.pending:
+            assert ack.wait(3)
+        recorder.record("starting", "c" * 32)
+        assert "pending_transitions" not in state()
+    assert [row[0] for row in records(journal)] == confirmations
+    assert not journal.warning.exists()
+
+
+def test_supervisor_backlog_is_bounded_and_declares_overflow(journal, monkeypatch):
+    from backend.adapters.lifecycle import Recorder, state
+
+    (journal.path.parent.parent / "Logs").mkdir()
+    with closing(Writer(journal)) as writer:
+        monkeypatch.setattr(writer, "publish", lambda _: threading.Event())
+        recorder = Recorder(writer, {})
+        for i in range(Recorder.MAX_PENDING + 2):
+            recorder.record("recovering", f"{i:032x}")
+        assert state()["history_incomplete"] is True
+        assert len(state()["pending_transitions"]) == Recorder.MAX_PENDING
+    assert journal.warning.exists()
+
+
+def test_shutdown_bounded_even_when_warning_and_database_stall(journal, monkeypatch):
+    stalled, release, warning = threading.Event(), threading.Event(), threading.Event()
+
+    def stuck(*args, **kwargs):
+        stalled.set()
+        release.wait(5)
+        return False
+
+    def warn():
+        warning.set()
+        release.wait(5)
+
+    monkeypatch.setattr(journal, "persist", stuck)
+    monkeypatch.setattr(journal, "mark_incomplete", warn)
+    writer = Writer(journal)
+    try:
+        assert stalled.wait(3)
+        start = time.monotonic()
+        writer.close()
+        assert time.monotonic() - start < 1 and writer.incomplete.is_set()
+        assert warning.wait(1)
+    finally:
+        release.set()
+        writer.thread.join(3)
+
+
+def test_interruption_at_replacement_never_replays_archived_state(journal, monkeypatch):
+    from pathlib import Path
+
+    from backend.adapters.lifecycle import Recorder, control, state
+
+    (journal.path.parent.parent / "Logs").mkdir()
+    with closing(Writer(journal)) as writer:
+        recorder = Recorder(writer, {})
+        recorder.record("failed", "e" * 32)
+        recorder.record("stopped", "")
+    journal.path.write_bytes(b"damaged" * 100)
+    swap = Path.replace
+
+    def interrupt(path, target):
+        result = swap(path, target)
+        if target == journal.path:
+            raise InterruptedError("interrupted after replacement")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt)
+        with pytest.raises(SystemExit, match="after replacement"):
+            control("replace-journal")
+    with closing(Writer(journal)) as writer:
+        Recorder(writer, state()).record("running", "f" * 32)
+    assert [row[3] for row in records(journal)] == ["history_gap", "backend_started"]
+    assert journal.warning.exists()
