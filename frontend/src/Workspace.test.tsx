@@ -1081,6 +1081,39 @@ test("only displayed events enter read state, with textual severity, impact, wor
   expect(inbox.querySelectorAll(".unread")).toHaveLength(1);
 });
 
+test("observation time and later archive position determine the 25 shown and acknowledged IDs", async () => {
+  const main = await mount();
+  // The first two observations are tied, one millisecond newer than the
+  // last commit. Converting timestamps to Number would erase that difference.
+  const latestTime = 9007199254740993n;
+  const events = Object.freeze(
+    Array.from({ length: 28 }, (_, i) => ({
+      ...entries[0],
+      sequence: String(i + 1),
+      event_id: (i + 1).toString(16).padStart(32, "0"),
+      occurred_at_unix_ms: String(
+        i < 2 ? latestTime : latestTime - BigInt(28 - i),
+      ),
+    })),
+  );
+  await notify({ ...current, history: { ...current.history, events } });
+  await click(button(main, "Notifications"));
+  const inbox = main.querySelector(".inbox")!;
+  const visible = (selector: string) =>
+    Array.from(
+      inbox.querySelectorAll(selector + " .event-context"),
+      (row) => row.textContent.split("#")[1],
+    );
+  const expected = [2, 1, ...Array.from({ length: 23 }, (_, i) => 28 - i)];
+  expect(visible("li")).toEqual(expected.map(String));
+  const ids = expected.map((position) => events[position - 1].event_id);
+  desktop.mockResolvedValueOnce({ ...defaults, read_ids: ids });
+  await click(button(inbox, "Mark shown as read"));
+  expect(desktop).toHaveBeenLastCalledWith({ action: "read", ids });
+  await click(button(inbox, "Show earlier events"));
+  expect(visible("li.unread")).toEqual(["5", "4", "3"]);
+});
+
 test("the notification boundary rejects invalid context, unsafe numeric fields, duplicates and reversed positions", () => {
   const [first, second] = entries;
   const parsed = (events: unknown[]) =>

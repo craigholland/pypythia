@@ -36,10 +36,12 @@ receipts. Deleting just the current JSON may recover the previous copy.
 
 ## Notification delivery
 
-The primary bell and **Settings → Notifications** show the most recent
-25 entries first. **Show earlier events** extends the list. Each entry
-shows severity, affected component, impact and UTC time. Journal order
-breaks ties. **Mark shown as read** saves only the unread IDs in that
+The primary bell and **Settings → Notifications** show the newest 25
+observations by UTC time. For equal timestamps the later archive entry
+appears first. This display order leaves journal replay and the cursor
+unchanged. **Show earlier events** extends the list. Each entry shows
+severity, affected component, impact and UTC time.
+**Mark shown as read** saves only the unread IDs in that
 list when clicked. If the profile save fails, the entries stay unread.
 Retry after correcting the profile error. Later arrivals remain unread
 even if they arrive before the write finishes. Opening the bell and

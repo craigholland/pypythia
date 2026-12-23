@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { describe, warnings, type Inbox } from "./notifications";
 import { Icon } from "./Icon";
 
@@ -27,8 +27,23 @@ export function InboxPanel({
   diagnostics,
 }: NotificationProps & { diagnostics: () => void }) {
   const [limit, show] = useState(25);
-  const events = inbox?.history.events ?? [];
-  const rows = events.slice(-limit).reverse();
+  const archive = inbox?.history.events;
+  const events = useMemo(
+    () =>
+      (archive ?? [])
+        .map((event, position) => ({
+          event,
+          position,
+          at: BigInt(event.occurred_at_unix_ms),
+        }))
+        .sort((a, b) => {
+          if (a.at === b.at) return b.position - a.position;
+          return a.at > b.at ? -1 : 1;
+        })
+        .map(({ event }) => event),
+    [archive],
+  );
+  const rows = events.slice(0, limit);
   const unread = rows
     .filter((row) => !read.has(row.event_id))
     .map((row) => row.event_id);
