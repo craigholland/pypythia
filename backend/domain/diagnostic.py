@@ -1,7 +1,6 @@
 """Immutable diagnostic identity, authorization scope and committed results."""
 
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -68,14 +67,13 @@ class Diagnostic:
         return DESKTOP
 
     def authorize_dispatch(
-        self, registry: Mapping[str, WorkerType], grant: Grant | None, active: Grant | None
+        self, worker: WorkerType | None, grant: Grant | None, active: Grant | None
     ) -> None:
         """Check a fresh request against worker attributes and current capabilities.
 
         The caller's grant must still be live. A desktop request uses the
         active provider's negotiated types without inheriting provider scope.
         """
-        worker = registry.get(self.executor)
         if grant is not None and (
             grant is not active
             or self.executor not in grant.features

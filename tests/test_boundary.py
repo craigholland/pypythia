@@ -213,6 +213,8 @@ class Store:
     def commit(self, candidate): return candidate
 from backend.domain.capacity import WorkerType
 class Workers:
+    @property
+    def grant(self): raise AssertionError("Built-in CPU must not depend on provider availability")
     registry = {'cpu': WorkerType('cpu','CPU',256)}
     def capacity(self): return 'online'
     def compute(self, task): return Receipt(1, 2, 3)

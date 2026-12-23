@@ -124,8 +124,11 @@ class Engine:
             result = self._lookup(task, caller)
             if result is None:
                 task.require_active(self.dataset)
-                self._require_current(grant)
-                task.authorize_dispatch(self.executors.registry, grant, self.executors.grant)
+                active = self._require_current(grant)
+                worker = self.executors.registry.get(task.executor)
+                if grant is None and worker is not None and worker.provider:
+                    active = self.executors.grant
+                task.authorize_dispatch(worker, grant, active)
                 computed = self.executors.compute(task)
                 winner = self.receipts.commit(Stored(task, computed, caller))
                 result = task.retry(winner, caller)
