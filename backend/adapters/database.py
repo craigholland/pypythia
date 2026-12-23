@@ -88,6 +88,7 @@ def provision(storage: Storage, source: dict | None = None):
         "settings.json",
         {
             "workers": 1,
+            "runtime_id": cluster_id,
             **(source or {}),
             "database": schema.DATABASE,
             "phase": "building",

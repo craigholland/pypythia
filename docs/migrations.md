@@ -46,6 +46,11 @@ blocks receipt writes. The move streams every receipt including ownership,
 timestamps and reference bytes. It checks all published synthetic manifests,
 Parquet digests, named requests, active selection and the stopped SQLite
 journal. Application preferences and external provider identity stay intact.
+The original cluster ID seeds a stable runtime ID. The new cluster gets its
+own ID. Cutover rechecks target settings and credentials. Pending supervisor
+confirmations, including the last stop, replay by event ID at the next start.
+The incomplete-history warning survives. An invalid or overfull queue requires
+reconciliation on the source first. Only historical events retain old launch IDs.
 Storage paths, ports, process state, locks, database credentials and TLS
 material are rebuilt. Desktop profiles are separate. Old logs and staging
 debris remain with the original. The 0.3.0 database has no exposure table.

@@ -2,8 +2,11 @@
 
 import json
 import os
+import sqlite3
 import subprocess as sp
 import uuid
+from contextlib import closing
+from dataclasses import asdict
 from pathlib import Path
 
 import psycopg
@@ -11,6 +14,7 @@ import pytest
 from test_live import BIN, cleanup, cli
 from test_live_storage import DB, manage
 
+from backend.adapters.journal import observed
 from backend.adapters.maintenance import administrator, load
 from backend.adapters.runtime import connection, read
 from backend.market_data import fixture
@@ -107,6 +111,14 @@ def test_release_migration(tmp_path, monkeypatch):
         assert old("start")["database_ready"]
         assert old("receipt", "retained") == receipt
         old("stop")
+        # Model a final start and stop whose SQLite writes were still pending at shutdown.
+        state = read("state.json")
+        started, stopped = [
+            asdict(observed(kind, state["launch"]))
+            for kind in ("backend_started", "backend_stopped")
+        ]
+        state.update(pending_transitions=[started], transition=stopped, history_incomplete=True)
+        (source / "State/state.json").write_text(json.dumps(state))
         select(target)
         try:
             manage("stage", "--source", source)
@@ -114,13 +126,22 @@ def test_release_migration(tmp_path, monkeypatch):
                 "request-retained.json": "committed",
                 "request-interrupted.json": "pending",
             }
+            password = target / "Credentials/db.password"
+            original_password = password.read_bytes()
+            password.write_bytes(b"changed")
+            assert "credentials" in manage("cutover", error=True)
+            password.write_bytes(original_password)
             manage("cutover")
             current = read("settings.json")
             assert current["job_memory_limit_gib"] == 3
-            assert current["cluster_id"] != original["cluster_id"]
+            assert current["runtime_id"] == original["cluster_id"] != current["cluster_id"]
             assert Path(current["roots"]["runtime"]) == target
             assert current["pgport"] != original["pgport"]
-            assert read("state.json") == {"state": "stopped"}
+            assert read("state.json") == {
+                "state": "stopped",
+                "pending_transitions": [started, stopped],
+                "history_incomplete": True,
+            }
             assert not (target / "State/ready.json").exists()
             assert (target / "State/events.sqlite3").read_bytes() == (
                 source / "State/events.sqlite3"
@@ -137,6 +158,14 @@ def test_release_migration(tmp_path, monkeypatch):
                 ).fetchone() == ("provider", "sample-lab", b"ref")
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     db.execute("DELETE FROM diagnostics")
+            assert cli("start")["launch"] != first["launch"]
+            cli("stop")
+            assert read("state.json")["history_incomplete"]
+            with closing(sqlite3.connect(target / "State/events.sqlite3")) as journal:
+                for item in (started, stopped):
+                    assert journal.execute(
+                        "SELECT kind,launch FROM events WHERE event_id=?", (item["event_id"],)
+                    ).fetchall() == [(item["kind"], item["launch"])]
             before = database_state()
             assert not old("start")["database_ready"]
             denied = sp.run(

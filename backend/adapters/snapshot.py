@@ -1,6 +1,7 @@
 """Read and verify the durable subset of a quiescent synthetic 0.3.0 installation."""
 
 import hashlib
+import json
 import re
 import shutil
 import sqlite3
@@ -31,10 +32,26 @@ def copy_rows(old, new):
             target.write(block)
 
 
-def request_status(db, path: Path, versions: set[str]) -> str:
+def request_fields(pairs):
+    """Require the three unique string fields accepted by the native client."""
+    saved = dict(pairs)
+    if (
+        len(pairs) != 3
+        or set(saved) != {"submission_id", "dataset", "executor"}
+        or not all(isinstance(v, str) for v in saved.values())
+    ):
+        raise ValueError("Invalid saved request fields")
+    return saved
+
+
+def request_status(db, path: Path, versions: set[str], seen: dict) -> str:
     """Match the original ID and desktop inputs before deciding whether retry is possible."""
-    saved = load(path)
+    saved = json.loads(path.read_bytes().decode("utf8"), object_pairs_hook=request_fields)
+    if not isinstance(saved, dict):
+        raise ValueError("Invalid saved request")
     key = saved["submission_id"]
+    if seen.setdefault(key, saved) != saved:
+        raise ValueError("Conflicting saved requests for the same submission ID")
     if (
         str(UUID(key)) != key
         or saved["dataset"] not in versions
@@ -110,13 +127,65 @@ def inventory(storage: Storage, db, destination: Storage | None = None):
     required = {row[0] for row in db.execute("SELECT DISTINCT dataset FROM diagnostics")}
     if not required.union({active}) <= versions:
         raise ValueError("Missing referenced dataset")
+    seen: dict = {}
     return {
         "digest": digest.hexdigest(),
-        "requests": {path.name: request_status(db, path, versions) for path in requests},
+        "state": stopped_state(storage.runtime),
+        "requests": {path.name: request_status(db, path, versions, seen) for path in requests},
     }
 
 
 def preferences(settings: dict):
     """Keep durable configuration and rebuild all installation-specific locators and credentials."""
     generated = {"bin", "roots", "pgport", "port", "extport", "cluster_id", "database", "phase"}
-    return {key: value for key, value in settings.items() if key not in generated}
+    saved = {key: value for key, value in settings.items() if key not in generated}
+    saved.setdefault("runtime_id", settings["cluster_id"])
+    return saved
+
+
+def stopped_state(root: Path) -> dict:
+    """Retain unacknowledged observations for replay without reviving a stale supervisor."""
+    from backend.adapters.lifecycle import Recorder
+    from backend.domain.history import Transition
+
+    file = root / "State/state.json"
+    previous = load(file) if file.exists() else {"state": "new"}
+    pending = previous.get("pending_transitions", [])
+    if previous.get("state") not in {"stopped", "new"} or not isinstance(pending, list):
+        raise ValueError("Expected stopped supervisor state and a replay queue")
+    if "transition" in previous:
+        latest = previous["transition"]
+        if (
+            not isinstance(latest, dict)
+            or latest.get("kind") != "backend_stopped"
+            or latest.get("launch") != previous.get("launch")
+            or previous["state"] != "stopped"
+        ):
+            raise ValueError("Invalid stop confirmation")
+        pending = [*pending, latest]
+    if len(pending) > Recorder.MAX_PENDING:
+        raise ValueError("Reconcile the full history queue on the original before staging")
+    try:
+        for raw in pending:
+            item = Transition(**raw)
+            if item.kind not in Recorder.KINDS.values():
+                raise ValueError("Unexpected supervisor confirmation")
+    except TypeError as exc:
+        raise ValueError("Invalid supervisor confirmation") from exc
+    result: dict = {"state": "stopped"}
+    if pending:
+        result["pending_transitions"] = pending
+    if previous.get("history_incomplete") is True:
+        result["history_incomplete"] = True
+    return result
+
+
+def installation_digest(target: Storage, settings: dict) -> str:
+    """Detect changed target settings or missing and replaced credentials before fencing."""
+    digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
+    for name in ("token", "admin.password", "db.password", "tls.pem", "tls.key"):
+        path = target.runtime / "Credentials" / name
+        if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("Expected a local installation credential")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()

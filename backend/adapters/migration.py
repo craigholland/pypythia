@@ -76,13 +76,19 @@ def stage(root: Path, target: Storage):
             with exclusive(target.runtime), administrator() as db, db.transaction():
                 expected = snapshot.inventory(source, old, target)
                 snapshot.copy_rows(old, db)
+                write("state.json", expected["state"])
                 verify(target, db, expected, preferences)
-                write("state.json", {"state": "stopped"})
+                staged = read("settings.json") | {"phase": "staged"}
                 write(
                     "migration.json",
-                    {"source": str(root), "cluster": settings["cluster_id"], "snapshot": expected},
+                    {
+                        "source": str(root),
+                        "cluster": settings["cluster_id"],
+                        "snapshot": expected,
+                        "installation": snapshot.installation_digest(target, staged),
+                    },
                 )
-            write("settings.json", read("settings.json") | {"phase": "staged"})
+            write("settings.json", staged)
         except BaseException:
             pgctl("stop")
             raise
@@ -114,6 +120,11 @@ def complete(source, target, settings, record, db, rollback):
         expected = record["snapshot"]
         if snapshot.inventory(source, old) != expected:
             raise ValueError("Source changed. Roll back the stage and take a fresh snapshot.")
+        if (
+            snapshot.installation_digest(target, settings) != record["installation"]
+            or read("state.json") != expected["state"]
+        ):
+            raise ValueError("Staged configuration, credentials or replay state changed")
         verify(target, db, expected, snapshot.preferences(cfg))
         # A crash from here on needs forward recovery. Never auto-reenable the source.
         write("settings.json", settings | {"phase": "switching"})

@@ -117,3 +117,45 @@ def test_resume_after_history_write_failure(tmp_path, monkeypatch):
             )
     finally:
         cleanup(runtime, DB)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"transition": {"kind": "backend_failed"}},
+        {"pending_transitions": [{}]},
+        {"pending_transitions": [{}] * 33},
+        {"pending_transitions": "invalid"},
+    ],
+)
+def test_invalid_replay_state_cannot_be_erased(tmp_path, changes):
+    from backend.adapters.snapshot import stopped_state
+
+    (tmp_path / "State").mkdir()
+    (tmp_path / "State/state.json").write_text(json.dumps({"state": "stopped", **changes}))
+    with pytest.raises(ValueError):
+        stopped_state(tmp_path)
+
+
+def test_conflicting_pending_submissions_and_unrecognized_fields(tmp_path):
+    from backend.adapters.snapshot import request_status
+
+    db = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: None))
+    record = {
+        "submission_id": "00000000-0000-0000-0000-000000000001",
+        "executor": "cpu",
+        "dataset": "a" * 64,
+    }
+    versions = {record["dataset"]}
+    path = tmp_path / "request-original.json"
+    path.write_text(json.dumps(record))
+    seen = {}
+    assert request_status(db, path, versions, seen) == "pending"
+    other = tmp_path / "request-second.json"
+    for bad in (record | {"executor": "gpu"}, record | {"extra": "unrecognized"}):
+        other.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            request_status(db, other, versions, seen)
+    other.write_text(json.dumps(record)[:-1] + ',"executor":"cpu"}')
+    with pytest.raises(ValueError):
+        request_status(db, other, versions, seen)
