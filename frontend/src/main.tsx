@@ -1,34 +1,15 @@
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useRuntime, type Observation } from "./runtime";
+import { Workspace } from "./Workspace";
 import { GrafloriaFlow } from "@grafloria/react";
-import {
-  executors,
-  parseReceipt,
-  parseRuntimeSnapshot,
-  type Receipt,
-  type Snapshot,
-} from "./health";
+import { executors, parseReceipt, type Receipt } from "./health";
 import "./style.css";
 
 type StatusAction =
-  | "open"
-  | "status"
-  | "start"
-  | "restart"
-  | "stop"
-  | "reset"
-  | "gpu-on"
-  | "gpu-off";
-
-async function status(action: StatusAction) {
-  const value = await invoke<unknown>("operate", {
-    action,
-    label: "",
-    executor: "",
-  });
-  return parseRuntimeSnapshot(value);
-}
+  "status" | "start" | "restart" | "stop" | "reset" | "gpu-on" | "gpu-off";
 
 const shortName = () => crypto.randomUUID().slice(0, 8);
 const builtins = new Map([
@@ -49,7 +30,7 @@ function Diagram({ executor }: { executor: string }) {
         fitView
         enablePan={false}
         enableZoom={false}
-        colorMode="light"
+        colorMode="dark"
         defaultNodes={nodes}
         defaultEdges={[
           { source: "0", target: "1" },
@@ -60,11 +41,16 @@ function Diagram({ executor }: { executor: string }) {
   );
 }
 
-export function App() {
-  const [s, set] = useState<Snapshot | { state: "connecting"; reason: null }>({
-    state: "connecting",
-    reason: null,
-  });
+export function App({ primary }: { primary: boolean }) {
+  const snapshot = useRuntime();
+  return (
+    <Workspace primary={primary} snapshot={snapshot}>
+      <Diagnostics s={snapshot} />
+    </Workspace>
+  );
+}
+
+export function Diagnostics({ s }: { s: Observation }) {
   const [error, showError] = useState("");
   const [busy, working] = useState(false);
   const [selection, choose] = useState(
@@ -76,7 +62,6 @@ export function App() {
   const [receipt, report] = useState<Receipt>();
   const locked = useRef(false);
   const generation = useRef(0);
-  const polling = useRef(false);
   const online = s.state === "running";
   const reason = online ? null : s.reason;
   const available = online ? executors(s) : [];
@@ -111,13 +96,11 @@ export function App() {
         });
         if (current === generation.current) report(parseReceipt(value));
       } else {
-        const snapshot = await status(action);
-        if (current === generation.current) set(snapshot);
+        await invoke("operate", { action, label: "", executor: "" });
       }
     } catch (e) {
       if (current !== generation.current) return;
-      if (action === "diagnose" || action === "receipt") showError(String(e));
-      else set({ state: "unavailable", reason: String(e) });
+      showError(String(e));
     } finally {
       if (current === generation.current) {
         locked.current = false;
@@ -126,48 +109,12 @@ export function App() {
     }
   }
 
-  useEffect(() => {
-    const opening = generation.current;
-    void status("open")
-      .then(
-        (snapshot) => {
-          if (opening !== generation.current) return;
-          set(snapshot);
-          return invoke("mounted", { snapshot });
-        },
-        (e) => {
-          if (opening !== generation.current) return;
-          set({ state: "unavailable", reason: String(e) });
-          return invoke("mounted", { snapshot: { error: String(e) } });
-        },
-      )
-      .catch((e) => {
-        if (opening === generation.current) showError(String(e));
-      });
-    return () => {
+  useEffect(
+    () => () => {
       generation.current++;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (s.state === "connecting") return;
-    const timer = setInterval(async () => {
-      if (locked.current || polling.current) return;
-      // Skipped ticks do not supersede a slow poll. A user action or unmount does.
-      const poll = generation.current;
-      polling.current = true;
-      try {
-        const snapshot = await status("status");
-        if (poll === generation.current) set(snapshot);
-      } catch (e) {
-        if (poll === generation.current)
-          set({ state: "unavailable", reason: String(e) });
-      } finally {
-        polling.current = false;
-      }
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [s.state]);
+    },
+    [],
+  );
   const metrics = [
     ["CPU workers", online ? s.cpu_pids.length : "—"],
     [
@@ -186,27 +133,11 @@ export function App() {
     ["Provider", online ? s.provider_status : "—"],
   ];
   return (
-    <>
-      <header className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <svg viewBox="0 0 32 32" width="30" aria-hidden="true">
-            <path
-              d="M3 26 16 4l13 22H3Zm7-1 6-11 6 11"
-              fill="none"
-              stroke="#72dfc8"
-              strokeWidth="2.7"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <strong className="text-xl">PyPythia</strong>
-          <span className="divider">Research</span>
-        </div>
-        <span className="mono text-xs">LOCAL WORKSPACE</span>
-      </header>
-      <main>
+    <div className="diagnostics">
+      <div>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-semibold tracking-tight">Runtime</h1>
+            <h2>Backend</h2>
             <div className="mt-2 flex items-center gap-2">
               <i className={online ? "live" : ""} />
               <b className="capitalize">{s.state}</b>
@@ -381,9 +312,12 @@ export function App() {
           Closing this window leaves the backend running. Use Stop backend to
           end supervision.
         </p>
-      </main>
-    </>
+      </div>
+    </div>
   );
 }
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<App />);
+if (root)
+  createRoot(root).render(
+    <App primary={getCurrentWindow().label === "main"} />,
+  );

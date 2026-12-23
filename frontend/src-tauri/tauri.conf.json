@@ -9,14 +9,29 @@
     "windows": [
       {
         "title": "PyPythia",
+        "decorations": false,
+        "center": true,
         "visible": false,
-        "width": 1024,
-        "height": 730,
+        "width": 1280,
+        "height": 800,
         "minWidth": 760,
         "minHeight": 560
       }
     ],
     "security": {
+      "capabilities": [
+        {
+          "identifier": "titlebar",
+          "windows": ["main"],
+          "permissions": [
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-internal-toggle-maximize",
+            "core:window:allow-start-dragging",
+            "core:window:allow-close"
+          ]
+        }
+      ],
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     }
   },

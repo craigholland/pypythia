@@ -3,11 +3,22 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import health from "../../contracts/fixtures/health-mixed.json";
-import { App } from "./main";
+import { Diagnostics } from "./main";
+import { useRuntime } from "./runtime";
 import { running, receipt } from "./fixtures.test-data";
 
 const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke,
+  Channel: class {
+    id = 9;
+    constructor(public onmessage: (value: unknown) => void) {}
+  },
+}));
+function App() {
+  return <Diagnostics s={useRuntime()} />;
+}
+let receive: (value: unknown) => void;
 vi.mock("@grafloria/react", () => ({ GrafloriaFlow: () => null }));
 
 let view: HTMLDivElement;
@@ -39,13 +50,18 @@ beforeEach(() => {
   root = createRoot(view);
   snapshot = running;
   pending = delayedResponse();
-  invoke
-    .mockReset()
-    .mockImplementation((_cmd, args) =>
-      args.action === "diagnose" || args.action === "receipt"
-        ? pending.promise
-        : Promise.resolve(snapshot),
-    );
+  invoke.mockReset().mockImplementation((cmd, args) => {
+    if (cmd === "subscribe") {
+      receive = args.updates.onmessage;
+      receive(snapshot);
+    }
+    if (cmd === "operate") {
+      if (args.action === "diagnose" || args.action === "receipt")
+        return pending.promise;
+      receive(snapshot);
+    }
+    return Promise.resolve();
+  });
 });
 
 afterEach(async () => {
@@ -235,25 +251,22 @@ test("a failed GPU can be released without disabling other types", async () => {
   );
 });
 
-test("conflict survives refresh, polling and out-of-order responses until corrected", async () => {
+test("conflict survives refresh and native updates until corrected", async () => {
   await act(async () => root.render(<App />));
-  invoke.mockReturnValueOnce(pending.promise);
-  await act(async () => vi.advanceTimersByTime(4000));
   snapshot = {
     state: "conflict",
     reason: "Configuration conflict",
   };
   await act(async () => button("Refresh").click());
-  await act(async () => pending.resolve(running));
   for (let i = 0; i < 3; i++) {
-    await act(async () => vi.advanceTimersByTime(4000));
+    await act(async () => receive(snapshot));
     expect(view.textContent).toContain("Configuration conflict");
     expect(button("Run check").disabled).toBe(true);
     expect(button("Release GPU")).toBeUndefined();
     expect(button("Stop backend").disabled).toBe(false);
   }
   snapshot = running;
-  await act(async () => vi.advanceTimersByTime(4000));
+  await act(async () => receive(snapshot));
   expect(button("Run check").disabled).toBe(false);
   expect(view.textContent).not.toContain("Configuration conflict");
 });
@@ -320,104 +333,54 @@ test.each(["missing", "malformed"])(
   },
 );
 
-test("a slow poll wins across ticks, then failure and malformed responses recover", async () => {
+test("validates initial and subsequent observations, recovering without another subscription", async () => {
+  snapshot = receipt;
   await act(async () => root.render(<App />));
-  invoke.mockReturnValueOnce(pending.promise);
-  await act(async () => vi.advanceTimersByTime(16000));
-  expect(invoke).toHaveBeenCalledTimes(3);
-  await act(async () => pending.resolve({ ...running, backend_pid: 202 }));
+  expect(invoke).toHaveBeenLastCalledWith("mounted", {
+    snapshot: { state: "unavailable", reason: "Error: Invalid backend status" },
+  });
+  expect(button("Run check").disabled).toBe(true);
+  await act(async () => receive({ ...running, backend_pid: 202 }));
   expect(view.textContent).toContain("PID 202");
-  invoke.mockRejectedValueOnce(new Error("offline"));
-  await act(async () => vi.advanceTimersByTime(4000));
+  await act(async () => receive({ state: "unavailable", reason: "offline" }));
   expect(view.textContent).toContain("offline");
   expect(button("Get receipt").disabled).toBe(true);
-  invoke.mockResolvedValueOnce({ state: "running" });
-  await act(async () => vi.advanceTimersByTime(4000));
+  await act(async () => receive({ state: "running" }));
   expect(view.textContent).toContain("Invalid backend status");
-  await act(async () => vi.advanceTimersByTime(4000));
+  await act(async () => receive(running));
   expect(button("Get receipt").disabled).toBe(false);
   expect(view.textContent).toContain("PID 101");
   expect(view.querySelector('[role="alert"]')).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(2);
 });
 
-test.each([true, false])(
-  "manual refresh supersedes late startup, startup success=%s",
-  async (success) => {
-    invoke.mockReturnValueOnce(pending.promise);
-    await act(async () => root.render(<App />));
-    await act(async () => vi.advanceTimersByTime(8000));
-    expect(invoke).toHaveBeenCalledTimes(1);
-    await act(async () => button("Refresh").click());
-    await act(async () => {
-      if (success) pending.resolve({ state: "stopped", reason: null });
-      else pending.reject(new Error("stale startup"));
-    });
-    expect(invoke).toHaveBeenCalledTimes(2);
-    expect(view.textContent).toContain("PID 101");
-    expect(view.textContent).not.toContain("stale startup");
-  },
-);
-
-test("a failed refresh during startup still allows polling to recover", async () => {
-  invoke.mockReturnValueOnce(pending.promise);
+test("a failed subscription shows its error without enabling work", async () => {
+  invoke.mockRejectedValueOnce(new Error("subscribe failed"));
   await act(async () => root.render(<App />));
-  invoke.mockRejectedValueOnce(new Error("refresh failed"));
-  await act(async () => button("Refresh").click());
-  await act(async () => pending.resolve(running));
-  expect(view.textContent).toContain("refresh failed");
-  await act(async () => vi.advanceTimersByTime(4000));
-  expect(view.textContent).toContain("PID 101");
-});
-
-test("malformed startup reports a safe error and polling resumes", async () => {
-  invoke.mockResolvedValueOnce(receipt);
-  await act(async () => root.render(<App />));
-  expect(invoke).toHaveBeenLastCalledWith("mounted", {
-    snapshot: { error: "Error: Invalid backend status" },
-  });
+  expect(view.textContent).toContain("subscribe failed");
   expect(button("Run check").disabled).toBe(true);
-  await act(async () => vi.advanceTimersByTime(4000));
-  expect(button("Run check").disabled).toBe(false);
 });
 
-test.each(["Get receipt", "Run check", "Stop backend"])(
-  "%s outranks a late automatic failure",
-  async (action) => {
-    await act(async () => root.render(<App />));
-    const poll = delayedResponse();
-    invoke.mockReturnValueOnce(poll.promise);
-    await act(async () => vi.advanceTimersByTime(4000));
-    snapshot = { state: "stopped", reason: null };
-    await act(async () => button(action).click());
-    await act(async () => pending.resolve(receipt));
-    await act(async () => vi.advanceTimersByTime(8000));
-    expect(invoke).toHaveBeenCalledTimes(4);
-    await act(async () => poll.reject(new Error("stale failure")));
-    expect(view.textContent).not.toContain("stale failure");
-    expect(view.textContent).toContain(
-      action === "Stop backend" ? "stopped" : "Checksum",
-    );
-  },
-);
-
-test.each(["startup", "poll", "action"])(
-  "unmount discards a pending %s and clears the timer",
+test.each(["registration", "update", "action"])(
+  "unmount releases the channel and ignores a late %s",
   async (stage) => {
-    if (stage === "startup") invoke.mockReturnValueOnce(pending.promise);
-    await act(async () => root.render(<App />));
-    if (stage === "poll") {
-      invoke.mockReturnValueOnce(pending.promise);
-      await act(async () => vi.advanceTimersByTime(4000));
+    if (stage === "registration") {
+      invoke.mockImplementationOnce((_, args) => {
+        receive = args.updates.onmessage;
+        return pending.promise;
+      });
     }
+    await act(async () => root.render(<App />));
     if (stage === "action")
       await act(async () => button("Get receipt").click());
     const count = invoke.mock.calls.length;
     await act(async () => root.unmount());
-    await act(async () =>
-      pending.resolve(stage === "action" ? receipt : running),
-    );
-    await act(async () => vi.advanceTimersByTime(12000));
-    expect(invoke).toHaveBeenCalledTimes(count);
+    await act(async () => {
+      receive(running);
+      pending.resolve(stage === "action" ? receipt : undefined);
+    });
+    expect(invoke).toHaveBeenCalledTimes(count + 1);
+    expect(invoke).toHaveBeenLastCalledWith("unsubscribe", { id: 9 });
     expect(view.textContent).toBe("");
   },
 );

@@ -1,12 +1,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod runtime;
+use runtime::Runtime;
 use serde_json::Value;
-use tauri::Manager;
+use tauri::{ipc::Channel, Manager, State, WebviewWindow};
 
 #[tauri::command]
-async fn operate(action: String, label: String, executor: String) -> Result<Value, String> {
-    let mut data = pythia_client::execute(&action, &label, &executor)
-        .await
-        .map_err(|e| e.to_string())?;
+fn subscribe(
+    window: WebviewWindow,
+    runtime: State<'_, Runtime>,
+    updates: Channel<Value>,
+) -> Result<(), String> {
+    runtime.subscribe(window.label(), updates)
+}
+
+#[tauri::command]
+fn unsubscribe(window: WebviewWindow, runtime: State<'_, Runtime>, id: u32) {
+    runtime.detach(window.label(), Some(id));
+}
+
+#[tauri::command]
+async fn operate(
+    runtime: State<'_, Runtime>,
+    action: String,
+    label: String,
+    executor: String,
+) -> Result<Value, String> {
+    let mut data = runtime.operate(&action, &label, &executor).await?;
     if matches!(action.as_str(), "diagnose" | "receipt") {
         decimal_fields(&mut data)?;
     }
@@ -37,14 +56,30 @@ fn mounted(window: tauri::WebviewWindow, snapshot: Value) -> Result<(), String> 
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            app.manage(Runtime::start()?);
             if !cfg!(debug_assertions) || std::env::var_os("PYPYTHIA_SMOKE").is_none() {
                 app.get_webview_window("main").unwrap().show()?;
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![operate, mounted])
-        .run(tauri::generate_context!())
-        .expect("run desktop");
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<Runtime>().detach(window.label(), None);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            subscribe,
+            unsubscribe,
+            operate,
+            mounted
+        ])
+        .build(tauri::generate_context!())
+        .expect("build desktop")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Runtime>().shutdown();
+            }
+        });
 }
 
 #[cfg(test)]
