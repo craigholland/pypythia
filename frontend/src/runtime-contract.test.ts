@@ -95,3 +95,25 @@ test("invalid keyed recovery cannot silently override legacy state", () => {
     ).toThrow();
   }
 });
+
+test("scoped telemetry preserves exact measured zeros and isolates malformed counters", () => {
+  const resources = {
+    ...mixed.resources,
+    machine: {
+      ...mixed.resources.machine,
+      memory_limit_bytes: "18446744073709551615",
+    },
+    job: {
+      ...mixed.resources.job,
+      memory_used_bytes: 9007199254740992,
+      utilization_percent: 101,
+    },
+    gpu: { ...mixed.resources.machine, observed_at_unix_ms: "-1" },
+  };
+  const decoded = parseRuntimeSnapshot({ ...mixed, resources });
+  if (decoded.state !== "running") throw new Error("Expected running");
+  expect(decoded.resources?.machine).toEqual(resources.machine);
+  expect(decoded.resources?.job).toEqual(mixed.resources.job);
+  expect(decoded.resources?.gpu).toBeNull();
+  expect(executors(decoded)).toContain("cpu");
+});

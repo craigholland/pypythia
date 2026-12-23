@@ -2,17 +2,19 @@
 
 import os
 import time
+from collections.abc import Callable
 
 from backend.adapters.paths import control
 from backend.adapters.rpc import serve
 from backend.adapters.runtime import event, read, write
 from backend.api.platform import Gateway, Platform
+from backend.domain.telemetry import Telemetry
 from backend.research_engine.engine import Engine
 from backend.workers.host import Host
 from pythia_api.v1 import platform_pb2_grpc as api
 
 
-def run(engine: Engine, host: Host, cfg: dict):
+def run(engine: Engine, host: Host, cfg: dict, *, resources: Callable[[], Telemetry]):
     """Serve both authenticated surfaces and drain requests before executor teardown."""
     host.start(cfg["workers"])
 
@@ -23,7 +25,7 @@ def run(engine: Engine, host: Host, cfg: dict):
             Gateway(engine, lambda: host.provider.active), server
         )
 
-    server = serve(Platform(engine), register, cfg["port"])
+    server = serve(Platform(engine, resources=resources), register, cfg["port"])
     launch = os.environ["PYPYTHIA_LAUNCH"]
     event("ready")
     write("ready.json", {"launch": launch})

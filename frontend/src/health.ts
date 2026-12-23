@@ -5,6 +5,13 @@ type WorkerRecovery = {
   available: boolean;
 };
 
+type ResourceSample = {
+  observed_at_unix_ms: string;
+  utilization_percent: number | null;
+  memory_used_bytes: string | null;
+  memory_limit_bytes: string | null;
+};
+
 type Running = {
   state: "running";
   contract_major: 1;
@@ -24,6 +31,7 @@ type Running = {
   database_ready: boolean;
   features: string[];
   dataset: string;
+  resources?: Record<"machine" | "job" | "gpu", ResourceSample | null> | null;
 };
 
 export type Snapshot =
@@ -70,7 +78,7 @@ function recovery(v: unknown): v is WorkerRecovery {
   );
 }
 
-function running(v: unknown): v is Running {
+function running(v: unknown): v is Omit<Running, "resources"> {
   return (
     record(v) &&
     v.state === "running" &&
@@ -109,8 +117,42 @@ function running(v: unknown): v is Running {
   );
 }
 
+function sample(value: unknown): ResourceSample | null {
+  if (!record(value)) return null;
+  const {
+    observed_at_unix_ms: time,
+    utilization_percent: percent,
+    memory_used_bytes: used,
+    memory_limit_bytes: limit,
+  } = value;
+  if (!uint64(time) || time === "0" || BigInt(time) > 9223372036854775807n)
+    return null;
+  return {
+    observed_at_unix_ms: time,
+    utilization_percent:
+      typeof percent === "number" && percent >= 0 && percent <= 100
+        ? percent
+        : null,
+    memory_used_bytes: uint64(used) ? used : null,
+    memory_limit_bytes: uint64(limit) ? limit : null,
+  };
+}
+
 export function parseSnapshot(value: unknown): Snapshot {
-  if (running(value)) return value;
+  if (running(value)) {
+    if (!("resources" in value)) return value;
+    const r = value.resources;
+    return {
+      ...value,
+      resources: record(r)
+        ? {
+            machine: sample(r.machine),
+            job: sample(r.job),
+            gpu: sample(r.gpu),
+          }
+        : null,
+    };
+  }
   if (record(value)) {
     const { state, reason } = value;
     if (

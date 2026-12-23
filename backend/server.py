@@ -10,6 +10,7 @@ from backend.adapters.journal import Journal, Writer, observed
 from backend.adapters.native import contain, take_lock
 from backend.adapters.paths import Storage
 from backend.adapters.runtime import job_memory_limit_bytes, limit_threads, read, write
+from backend.adapters.telemetry import monitor
 from backend.api.host import run
 from backend.market_data import fixture
 from backend.research_engine.engine import Engine
@@ -53,7 +54,8 @@ def serve(current: dict, settings: dict, applied: int, writer: Writer):
         version, dataset, flag == "true", settings.get("provider"), applied // 2**20, observe
     )
     try:
-        run(Engine(version, ledger, host), host, settings)
+        with monitor(current["launch"], applied, bool(host.gpu_types)) as resources:
+            run(Engine(version, ledger, host), host, settings, resources=resources)
     finally:
         host.close()
 

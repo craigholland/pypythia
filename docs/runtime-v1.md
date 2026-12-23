@@ -70,6 +70,38 @@ zero is a measurement. Utilization is finite and in the range 0–100.
 | job | Backend Job Object CPU normalized to the same machine capacity | Job committed memory and configured job limit |
 | gpu | Whole configured device | Device memory in use and total device memory |
 
+The backend starts independent sampling loops per launch. Each waits one
+second after its last read. Health requests copy the latest observations
+without waiting for counters, calling workers or consulting event history.
+The first CPU reading establishes a baseline. A failed probe keeps the last
+good observation with its original time. Treat a sample older than three
+seconds at receipt as stale. A scope without a reading stays absent.
+Never reuse observations across launches. The native clients check launch
+identity again after receiving health.
+
+- Machine CPU uses changes in busy user and system time divided by the
+  change in total time across logical processors. RAM is total physical
+  memory minus available memory.
+- Job CPU uses cumulative user and kernel time divided by elapsed time
+  times the logical processor count. Windows reports current job commit
+  separately from peak commit. The limit is the hard cap verified at startup.
+- A configured GPU worker type enables an optional read of the system
+  NVIDIA driver via NVML. Report the whole device only on single-device
+  systems with default visibility or device 0. Other mappings and unsupported
+  counters stay unavailable. Utilization covers the driver's own sampling
+  window. Memory uses NVML v2 allocated bytes, which exclude the separate
+  driver reservation. No CUDA context or worker is started for observation.
+
+For a Windows comparison use 30 one-second observations at idle and another
+30 under a steady synthetic load. Match scope and cadence in Task Manager.
+Record the mean percentage point differences for machine CPU and RAM
+(targets 5 and 2 respectively). Also compare Windows total processor time
+and available bytes. Processor utility can differ from busy time with clock
+speed changes. Check the job's CPU deltas, current committed bytes and exact
+limit through Windows job queries. Release any test handles before stopping
+the backend. Compare device utilization and memory with `nvidia-smi`, allowing
+for sampling skew and whole MiB rounding.
+
 The native JSON contract encodes the new 64-bit times, byte counts and sequence
 numbers as canonical decimal strings. No rounding through JavaScript numbers.
 Missing optional readings become null. Protobuf retains integer values.
