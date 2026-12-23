@@ -55,8 +55,8 @@ def check_publications(runtime, datasets, first):
 
 
 def check_rejections(saved, original, current):
-    from backend.rpc import channel, metadata
-    from backend.runtime import read
+    from backend.adapters.rpc import channel, metadata
+    from backend.adapters.runtime import read
     from pythia_api.v1 import platform_pb2 as pb
     from pythia_api.v1 import platform_pb2_grpc as api
 
@@ -81,7 +81,7 @@ def check_rejections(saved, original, current):
 
 
 def check_replay(runtime, label, saved, worker_pid, original, second):
-    from backend.runtime import connection
+    from backend.adapters.runtime import connection
 
     key = saved["submission_id"]
     query = "SELECT xmin, * FROM diagnostics WHERE submission_id=%s"
