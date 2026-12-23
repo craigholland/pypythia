@@ -81,10 +81,54 @@ request or dispatches work. A missing local request, missing commit
 Refresh status after a launch change. To explicitly retry uncommitted work,
 use **Run check** or `diagnose NAME EXECUTOR` with the original inputs.
 
-The desktop polls status every four seconds, skipping ticks while a poll or
-user action is pending. Refresh supersedes earlier status replies. The native
-desktop bridge sends row counts and checksums as decimal strings so the view
-can show exact integers. The CLI retains numeric JSON fields.
+A new desktop profile opens on Research Overview. Open **Runtime Diagnostics** there,
+from Settings or from the bottom status bar to manage the backend, run a
+worker check or retrieve a receipt. Navigation retains each section in the
+current window. Press **F11** to hide the title bar, status bar and optional
+panels in that window. Press **F11** again or choose **Exit focus** to return.
+Markets and Expression Designer reserve space for future tools. Regions
+marked **Under Development** have no research actions yet.
+
+Use **Displays**, also available in Settings, to add Research windows and
+move them between connected displays. The primary window owns these controls.
+An asterisk marks unsaved changes to the arrangement. Closing a secondary
+removes it from the current arrangement. Closing the primary closes the whole
+desktop, with Save, Discard or Cancel when the arrangement has changed.
+Navigation and the selected Markets timeframe resume automatically. **Save
+Layout** records the current sections as the new starting point. **Restore
+Saved Layout** clears navigation and selection overrides. Confirm **Restore
+Defaults** to replace the layout with one Overview window. Both actions keep
+preferences and notification read history.
+
+PyPythia matches saved windows to active monitors. Windows can still list a
+disconnected monitor on the same adapter. PyPythia skips those inactive entries.
+If the primary window's display is missing, it shares an available display
+with the existing secondary window when both fit. Temporary placement keeps
+the saved assignments. Reconnect the monitor to restore them. Use **Refresh
+displays** if Windows is slow to report the change.
+
+The primary **Notifications** bell and **Settings → Notifications** show
+the same in-app history. A count indicates unread events. An exclamation
+mark indicates a history warning. Open the panel for the affected component,
+severity, impact and UTC time. **Runtime Diagnostics** takes you directly
+to the controls. Opening the bell never starts a backend or marks an event
+read. **Mark shown as read** applies to the displayed list at the time of
+the click. Later arrivals and events behind **Show earlier events** remain
+unread. See [Notification delivery](docs/desktop-profile.md#notification-delivery)
+for gaps, offline confirmations and recovery.
+
+**Settings → Date & Time** previews clock, date, week start and optional local
+time. **Apply** commits preferences, **OK** commits and closes, and **Cancel**
+drops pending preferences. Layout actions take effect independently. No preference
+restarts the backend. See [Desktop profile and recovery](docs/desktop-profile.md).
+
+One native monitor makes the initial `open` decision per desktop instance.
+Each view subscribes to its latest observation. The monitor waits four seconds
+between probes, skips checks during user actions and reconnects through
+read-only `status` after a failure. A user action supersedes older observations.
+The native bridge returns diagnostic results only to the requesting view and
+sends row counts and checksums as decimal strings so the view can show exact
+integers. The CLI retains numeric JSON fields.
 
 After a restart, retrying a saved name uses the new launch identity with the
 original UUID, version and executor. An exact committed match returns the saved
@@ -97,9 +141,12 @@ gets `UNAVAILABLE` when all workers of that type are occupied. Nothing is
 queued. Retry with the same saved name when a worker is free. You can still
 check health during computation.
 
-The first desktop launch can start the backend. Closing the window leaves supervision
-active in the signed-in, awake session. `status` only reads state. `restart` replaces
-the backend. An explicit `stop` persists across desktop launches. PostgreSQL has
+The first desktop launch can start the backend. Both the desktop and CLI start
+the supervisor without opening a Terminal window. Closing either client leaves
+supervision active while Windows is awake and you remain signed in, including
+while the workstation is locked. Check `Logs/backend.log` for startup output.
+`status` only reads state. `restart` replaces the backend.
+An explicit `stop` persists across desktop launches. PostgreSQL has
 an independent lifetime. To finish a session, close the UI and run
 
 ```powershell
@@ -201,12 +248,12 @@ The new request `next` runs on B and returns `2147516416`. To switch back, use
 
 ### Existing development databases
 
-New installations include provider input references. For a development
-runtime that already uses the separate roots above but predates this field,
-stop the backend, leave its PostgreSQL cluster running and execute
-`& $python -m backend.database upgrade` once before starting this version.
-The command adds the missing column and preserves existing client receipts.
-It is safe to repeat. It does not convert older directory layouts.
+The ledger now binds receipts to caller scope and stable provider identity.
+For a previous separate-root runtime, back up the installation, stop the
+backend, leave PostgreSQL running and execute `& $python -m backend.database upgrade`.
+Follow the [upgrade and rollback procedure](docs/providers.md#identity-upgrade-and-rollback)
+before enabling a provider. Old provider receipts remain inaccessible until
+ownership is verified. Directory layouts are unchanged.
 
 ### Backend memory
 
@@ -221,6 +268,49 @@ all children in the job. Allow room for each CPU worker as you increase
 `workers` and for the host memory of any GPU worker. GPU device memory is
 separate. PostgreSQL and the detached supervisor run outside the job.
 Per-workload limits are outside the scope of this build.
+
+### Runtime history
+
+The supervisor and backend append confirmed transitions to
+`State/events.sqlite3` under the protected runtime root. Stop and failure
+status include a `transition` with the same ID, UTC milliseconds (decimal
+string), launch and kind as the journal. An unreachable backend alone cannot
+confirm a stop.
+
+Use `pythia events` to read up to 64 retained events, or pass
+`events LIMIT [GENERATION SEQUENCE]` with a limit from 1 through 256.
+For the next page supply the exact `next.generation` and `next.sequence`
+strings from the prior page. Keep your previous position on errors. Check
+`gap` and `history_incomplete` even on an empty page. See the
+[v1 replay rules](docs/runtime-v1.md#event-delivery) for expiry and journal
+replacement. Neither `events` nor `status` starts or repairs a runtime.
+
+History expires after 90 days on startup and hourly while running, including
+idle periods. Each process queues up to 256 pending observations. A writer
+waits up to 25 ms per SQLite lock attempt, tries at most three times and has
+250 ms to drain on shutdown. The next launch or repair
+reconciles the latest supervisor confirmation and up to 32 unacknowledged
+predecessors by ID. Overflow leaves an independent warning. Expiry can leave
+a hole between retained sequences when two producers commit out of time
+order. Cursors before that hole see an expiry gap without losing earlier
+retained events. A lost worker event cannot be
+reconstructed from a later health sample.
+
+If `status` shows `history_incomplete: true`, consult the local runtime logs.
+A failed read can trigger a temporary warning. A writer that detects a
+potential loss also leaves a sticky warning in `State/history-incomplete`
+independently of SQLite. Once contention clears, retry from the same cursor. A lifecycle
+`reset` preserves the journal, cursor and generation. Neither retention nor
+repair changes research records or committed receipts.
+
+For confirmed SQLite corruption only, stop the runtime and verify `stopped`.
+From the configured backend environment run
+`python -m backend.lifecycle replace-journal`. The command requires both locks,
+refuses healthy or unconfirmed storage and refuses SQLite sidecars. Preserve
+all files for diagnosis if it refuses. It retains a protected
+`events.<id>.damaged` copy, installs a fresh generation beginning with
+`history_gap` and leaves the warning visible. A prior cursor belongs to the
+old generation. Start explicitly after reviewing the repair.
 
 ### Recovery and compatibility
 
@@ -241,22 +331,22 @@ disconnect restarts the clock. If the budget runs out, status reports
 `provider retries exhausted`. Ordinary CPU diagnostics remain available.
 Repair the provider and restart the backend to try again.
 
-Worker recovery is independent of both budgets. Each type (`cpu`, `gpu`,
-`extension` and `extension-gpu`) shares a rolling history across its instances.
+Worker recovery is independent of both budgets. Each registered type
+shares a rolling history across its instances.
 During operation each lost worker or failed replacement counts once. A loss
 ages out after 60 seconds. The fourth loss in that window takes just that type
 out of service. The backend continues serving other types on the same launch.
 An already committed diagnostic can still replay its receipt.
 
 Check `status` or the desktop for the affected type and reason. In
-`worker_recovery`, `available` indicates whether another instance can serve
+`worker_catalog.types`, `available` indicates whether another instance can serve
 work, and `retry_after_seconds` counts down to the next attempt. After 60
 seconds the backend starts one replacement. Zero means it is waiting for
 readiness. A failed probe starts another 60-second cooldown. Once ready,
 the worker can serve requests while any remaining capacity is restored.
 Retry an interrupted diagnostic with its saved name. If failures repeat,
 inspect the worker events in the backend JSONL log and repair the command
-or its environment. Stop cancels recovery. Releasing the GPU disables both
+or its environment. Stop cancels recovery. Releasing the GPU disables all
 GPU types even when a worker is missing. Re-enabling respects any remaining
 cooldown.
 
@@ -280,6 +370,42 @@ Regenerate the bindings and rebuild both clients together after the v1 launch
 field change. Both mutation RPCs now require the current health response's
 `launch` in `x-pythia-launch` metadata. A replacement backend rejects an old
 request until the client reconnects and verifies the new launch.
+
+The [v1 runtime contracts](docs/runtime-v1.md) define optional worker catalogs,
+resource samples and event history. Use capability presence to detect support.
+This host supplies all three capabilities. The CLI lists keys, labels and
+availability in `status`. Run `diagnose NAME WORKER_KEY` for an available
+key. On older hosts without device declarations the new clients offer
+built-in workers for fresh work. Retained requests still support exact retry
+and receipt lookup.
+
+`status` and the desktop receive the same [resource samples](docs/runtime-v1.md#resource-samples).
+`resources.machine` covers all processors and physical RAM. `resources.job`
+covers the backend and descendants against the configured memory cap.
+`resources.gpu` covers the entire configured device when it can be identified.
+It can be busy while the GPU worker is off. A missing reading is unavailable.
+Check each observation time before using it. Byte counts and timestamps are
+exact decimal strings. No diagnostic or GPU activation is needed to read them.
+
+**Research Overview** shows service and worker status beside the three scopes.
+Machine CPU and backend job CPU both use whole-machine capacity as their
+denominator. Job memory is committed memory against the configured job limit.
+The status bar shows machine CPU, machine RAM in use and device utilization.
+GPU readiness describes worker capacity separately. One eligible GPU type in
+the catalog is enough, even if the built-in GPU worker is recovering. Older
+hosts without a catalog show built-in capacity. Provider disabled is a normal
+state. A lost connection to an enabled provider appears separately.
+
+The desktop marks each scope stale if its sample was over three seconds old
+when the native application received it. A window opened later uses that same
+receipt time. A future timestamp shows a clock mismatch. Missing readings show
+**Unavailable**, while measured zeros display as `0%` or `0 B`. Select any
+health item on the status bar for **Runtime Diagnostics** in Settings. Secondary
+windows open the same diagnostics directly. Expand **Sample details** for the
+UTC observation, decimal timestamp, utilization and exact byte counters.
+**Get receipt** reads by saved request name even when the selected worker is
+unavailable. A miss leaves the request unsubmitted. Diagnostic checks never
+populate the research panels or market data inventory.
 
 ## Live tests and optional acceleration
 
@@ -310,7 +436,7 @@ and tests need no external provider configuration.
 
 ## What runs where
 
-- `frontend/` contains the React and Grafloria diagnostic view and Tauri host.
+- `frontend/` contains the React research shell, Grafloria diagnostics and Tauri host.
   `cli/` and Tauri use `client/` for request persistence and authenticated gRPC.
 - `contracts/proto/` defines the v1 API. `backend/server.py` wires up one
   backend process. Within it, `backend/api/` authenticates gRPC calls and
@@ -321,8 +447,11 @@ and tests need no external provider configuration.
   `backend/domain/` defines diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.
 - `backend/adapters/` handles Windows locks and containment, supervision,
-  runtime files, loopback transport and the PostgreSQL ledger. Providers
-  use the generated interfaces and receive their launch data over stdin.
+  runtime files, loopback transport and the PostgreSQL ledger. Host code and
+  tests import `backend.adapters.rpc` and `backend.adapters.runtime` directly.
+  The `backend.database`, `backend.lifecycle`, `backend.server` and `backend.worker`
+  entry points keep their module names. Providers use the generated interfaces
+  and receive their launch data over stdin.
 - `backend/workers/` manages persistent child processes. A Windows Job Object
   contains the backend and its children. One CPU worker starts by default.
   GPU execution is opt-in. PostgreSQL and the detached supervisor run outside

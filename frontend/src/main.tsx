@@ -1,44 +1,32 @@
+import { SystemStatus, Resources } from "./Vitals";
 import { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useRuntime, type Observation } from "./runtime";
+import { Workspace } from "./Workspace";
+import { useProfile } from "./profile";
 import { GrafloriaFlow } from "@grafloria/react";
-import {
-  executors,
-  parseReceipt,
-  parseSnapshot,
-  type Receipt,
-  type Snapshot,
-} from "./health";
+import { executors, parseReceipt, workers, type Receipt } from "./health";
 import "./style.css";
 
 type StatusAction =
-  | "open"
-  | "status"
-  | "start"
-  | "restart"
-  | "stop"
-  | "reset"
-  | "gpu-on"
-  | "gpu-off";
-
-async function status(action: StatusAction) {
-  const value = await invoke<unknown>("operate", {
-    action,
-    label: "",
-    executor: "",
-  });
-  return parseSnapshot(value);
-}
+  "status" | "start" | "restart" | "stop" | "reset" | "gpu-on" | "gpu-off";
 
 const shortName = () => crypto.randomUUID().slice(0, 8);
-const names: Record<string, string> = {
-  cpu: "CPU",
-  gpu: "GPU",
-  extension: "Extension · CPU",
-  "extension-gpu": "Extension · GPU",
-};
+const builtins = new Map([
+  ["cpu", "CPU"],
+  ["gpu", "GPU"],
+]);
+
+function recoveryName(key: string, names: Map<string, string>) {
+  const label = names.get(key) ?? key;
+  if (builtins.has(key)) return "Built-in " + label + " worker";
+  return label === key ? key : label + " (" + key + ")";
+}
+
 function Diagram({ executor }: { executor: string }) {
-  const nodes = ["Parquet", names[executor], "PostgreSQL"].map((label, i) => ({
+  const nodes = ["Parquet", executor, "PostgreSQL"].map((label, i) => ({
     id: String(i),
     label,
     position: { x: i * 240, y: 30 },
@@ -51,7 +39,7 @@ function Diagram({ executor }: { executor: string }) {
         fitView
         enablePan={false}
         enableZoom={false}
-        colorMode="light"
+        colorMode="dark"
         defaultNodes={nodes}
         defaultEdges={[
           { source: "0", target: "1" },
@@ -62,26 +50,78 @@ function Diagram({ executor }: { executor: string }) {
   );
 }
 
-export function App() {
-  const [s, set] = useState<Snapshot | { state: "connecting"; reason: null }>({
-    state: "connecting",
-    reason: null,
-  });
-  const [error, showError] = useState("");
-  const [busy, working] = useState(false);
-  const [selection, choose] = useState(
-    () => localStorage.getItem("executor") ?? "cpu",
+export function App({ primary }: { primary: boolean }) {
+  const profile = useProfile(primary);
+  // Install the close listener before accepting edits or reporting a smoke mount.
+  if (profile.guard === "failed")
+    return (
+      <div className="empty" role="alert">
+        <p>Could not set up desktop close handling.</p>
+        <button onClick={() => window.location.reload()}>Retry</button>
+        <button onClick={() => void getCurrentWindow().close()}>
+          Close window
+        </button>
+      </div>
+    );
+  if (profile.guard !== "ready")
+    return <div role="status">Opening workspace…</div>;
+  return <ConnectedWorkspace primary={primary} profile={profile} />;
+}
+
+function ConnectedWorkspace({
+  primary,
+  profile,
+}: {
+  primary: boolean;
+  profile: ReturnType<typeof useProfile>;
+}) {
+  const snapshot = useRuntime();
+  return (
+    <Workspace primary={primary} snapshot={snapshot} profile={profile}>
+      <Diagnostics s={snapshot} />
+    </Workspace>
   );
-  const [label, rename] = useState(
+}
+
+export function Diagnostics({ s }: { s: Observation }) {
+  // A launch change invalidates pending replies and results, while the user's
+  // request and worker selection survive an outage or backend restart.
+  const worker = useState(() => localStorage.getItem("executor") ?? "cpu");
+  const request = useState(
     () => localStorage.getItem("request") ?? shortName(),
   );
+  return (
+    <DiagnosticSession
+      key={s.state === "running" ? s.launch : "offline"}
+      s={s}
+      worker={worker}
+      request={request}
+    />
+  );
+}
+
+type Field = [string, (value: string) => void];
+
+function DiagnosticSession({
+  s,
+  worker: [selection, choose],
+  request: [label, rename],
+}: {
+  s: Observation;
+  worker: Field;
+  request: Field;
+}) {
+  const [error, showError] = useState("");
+  const [busy, working] = useState(false);
   const [receipt, report] = useState<Receipt>();
   const locked = useRef(false);
   const generation = useRef(0);
-  const polling = useRef(false);
   const online = s.state === "running";
   const reason = online ? null : s.reason;
   const available = online ? executors(s) : [];
+  const names = online
+    ? new Map(Array.from(workers(s), ([key, w]) => [key, w.label]))
+    : builtins;
   const gpuEnabled = online && s.gpu_enabled;
   const lookupReady =
     online && s.database_ready && /^[a-zA-Z0-9_-]{1,60}$/.test(label);
@@ -112,13 +152,11 @@ export function App() {
         });
         if (current === generation.current) report(parseReceipt(value));
       } else {
-        const snapshot = await status(action);
-        if (current === generation.current) set(snapshot);
+        await invoke("operate", { action, label: "", executor: "" });
       }
     } catch (e) {
       if (current !== generation.current) return;
-      if (action === "diagnose" || action === "receipt") showError(String(e));
-      else set({ state: "unavailable", reason: String(e) });
+      showError(String(e));
     } finally {
       if (current === generation.current) {
         locked.current = false;
@@ -127,87 +165,18 @@ export function App() {
     }
   }
 
-  useEffect(() => {
-    const opening = generation.current;
-    void status("open")
-      .then(
-        (snapshot) => {
-          if (opening !== generation.current) return;
-          set(snapshot);
-          return invoke("mounted", { snapshot });
-        },
-        (e) => {
-          if (opening !== generation.current) return;
-          set({ state: "unavailable", reason: String(e) });
-          return invoke("mounted", { snapshot: { error: String(e) } });
-        },
-      )
-      .catch((e) => {
-        if (opening === generation.current) showError(String(e));
-      });
-    return () => {
+  useEffect(
+    () => () => {
       generation.current++;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (s.state === "connecting") return;
-    const timer = setInterval(async () => {
-      if (locked.current || polling.current) return;
-      // Skipped ticks do not supersede a slow poll. A user action or unmount does.
-      const poll = generation.current;
-      polling.current = true;
-      try {
-        const snapshot = await status("status");
-        if (poll === generation.current) set(snapshot);
-      } catch (e) {
-        if (poll === generation.current)
-          set({ state: "unavailable", reason: String(e) });
-      } finally {
-        polling.current = false;
-      }
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [s.state]);
-  const metrics = [
-    ["CPU workers", online ? s.cpu_pids.length : "—"],
-    [
-      "GPU",
-      !online
-        ? "—"
-        : s.gpu_pid
-          ? "Active"
-          : gpuEnabled
-            ? "Recovering"
-            : s.gpu_configured
-              ? "Idle"
-              : "Unconfigured",
-    ],
-    ["PostgreSQL", !online ? "—" : s.database_ready ? "Ready" : "Offline"],
-    ["Provider", online ? s.provider_status : "—"],
-  ];
+    },
+    [],
+  );
   return (
-    <>
-      <header className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <svg viewBox="0 0 32 32" width="30" aria-hidden="true">
-            <path
-              d="M3 26 16 4l13 22H3Zm7-1 6-11 6 11"
-              fill="none"
-              stroke="#72dfc8"
-              strokeWidth="2.7"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <strong className="text-xl">PyPythia</strong>
-          <span className="divider">Research</span>
-        </div>
-        <span className="mono text-xs">LOCAL WORKSPACE</span>
-      </header>
-      <main>
+    <div className="diagnostics">
+      <div>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-semibold tracking-tight">Runtime</h1>
+            <h2>Backend</h2>
             <div className="mt-2 flex items-center gap-2">
               <i className={online ? "live" : ""} />
               <b className="capitalize">{s.state}</b>
@@ -268,7 +237,7 @@ export function App() {
               role="status"
               className="mt-4 rounded-md bg-amber-100 p-3"
             >
-              <strong>{names[worker.worker_type] ?? worker.worker_type}</strong>{" "}
+              <strong>{recoveryName(worker.worker_type, names)}</strong>{" "}
               {worker.available ? "has reduced capacity" : "is unavailable"}.{" "}
               {worker.reason}.{" "}
               {worker.retry_after_seconds
@@ -276,13 +245,9 @@ export function App() {
                 : "Waiting for a replacement to report ready."}
             </div>
           ))}
-        <section className="metrics grid grid-cols-4">
-          {metrics.map(([name, value]) => (
-            <div key={name}>
-              <span className="caption">{name}</span>
-              <strong>{value}</strong>
-            </div>
-          ))}
+        <section aria-label="Services, workers and resources">
+          <SystemStatus snapshot={s} />
+          <Resources snapshot={s} exact />
         </section>
         <section>
           <div className="flex items-center justify-between gap-3">
@@ -297,10 +262,10 @@ export function App() {
             )}
           </div>
           <p>
-            Run check uses the selected worker. Get receipt reads the saved
-            result by request name.
+            Run check uses synthetic data on the selected worker. Get receipt
+            reads the saved result by request name.
           </p>
-          <Diagram executor={selection} />
+          <Diagram executor={names.get(selection) ?? selection} />
           <form
             className="flex flex-wrap items-end gap-3"
             onSubmit={(e) => {
@@ -340,9 +305,14 @@ export function App() {
                   report(undefined);
                 }}
               >
-                {Object.keys(names).map((k) => (
+                {!names.has(selection) && (
+                  <option value={selection} disabled>
+                    {selection} (unavailable)
+                  </option>
+                )}
+                {Array.from(names, ([k, label]) => (
                   <option key={k} disabled={!available.includes(k)} value={k}>
-                    {names[k]}
+                    {label}
                   </option>
                 ))}
               </select>
@@ -375,9 +345,12 @@ export function App() {
           Closing this window leaves the backend running. Use Stop backend to
           end supervision.
         </p>
-      </main>
-    </>
+      </div>
+    </div>
   );
 }
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<App />);
+if (root)
+  createRoot(root).render(
+    <App primary={getCurrentWindow().label === "main"} />,
+  );

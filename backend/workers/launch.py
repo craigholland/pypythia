@@ -4,6 +4,7 @@ import os
 import subprocess as sp
 import sys
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 import psutil
@@ -12,32 +13,107 @@ import win32con
 import win32job
 
 from backend.adapters.runtime import HERE
+from backend.domain.capacity import WorkerType
+from backend.domain.diagnostic import WORKER_KEY
 
 
-def registry(enabled: bool, configured: object) -> dict[str, list[str]]:
-    """Build fixed command vectors, rejecting missing or invalid extension executables."""
+@dataclass(frozen=True)
+class ProviderLaunch:
+    """Operator-approved service command and durable owner for one deployment."""
+
+    identity: str
+    command: list[str]
+    directory: Path
+
+
+@dataclass(frozen=True)
+class Registry:
+    """Keep process commands local while exposing native definitions to the engine."""
+
+    types: dict[str, WorkerType]
+    commands: dict[str, list[str]]
+    provider: ProviderLaunch | None
+
+
+def _command(argv: object, role: str) -> list[str]:
+    """Validate an absolute Windows executable and its fixed argument vector."""
+    if (
+        not isinstance(argv, list)
+        or len(argv) < 2
+        or not all(isinstance(a, str) and a.strip() and "\0" not in a for a in argv)
+    ):
+        raise ValueError(f"Expected {role} command with executable and nonempty arguments")
+    exe = Path(argv[0])
+    if not exe.is_absolute() or exe.suffix.lower() != ".exe" or not exe.is_file():
+        raise ValueError(f"Expected an absolute {role} executable")
+    return argv.copy()
+
+
+def _definition(row: object, limit: int) -> WorkerType:
+    """Translate a configured declaration into supported v1 diagnostic requirements."""
+    if not isinstance(row, dict):
+        raise ValueError("Expected a provider worker definition")
+    key, label = row.get("worker_type"), row.get("label")
+    if not isinstance(key, str) or not WORKER_KEY.fullmatch(key):
+        raise ValueError("Invalid provider worker key")
+    if (
+        not isinstance(label, str)
+        or not label.strip()
+        or not label.isprintable()
+        or len(label) > 128
+    ):
+        raise ValueError("Invalid provider worker label")
+    cpu, gpu = row.get("cpu_slots"), row.get("gpu_slots")
+    memory, vram = row.get("memory_mib"), row.get("vram_mib")
+    accepts = row.get("accepts_input_ref")
+    if (
+        type(cpu) is not int
+        or type(gpu) is not int
+        or type(memory) is not int
+        or type(vram) is not int
+        or cpu != 1
+        or gpu not in (0, 1)
+        or not 1 <= memory <= min(limit, 2**32 - 1)
+        or not 0 <= vram < 2**32
+        or bool(gpu) != bool(vram)
+        or type(accepts) is not bool
+    ):
+        raise ValueError("Invalid provider worker resources or input support")
+    return WorkerType(key, label, memory, vram, provider=True, accepts_input_ref=accepts)
+
+
+def registry(enabled: bool, configured: object, limit: int) -> Registry:
+    """Resolve commands once before launching any child. Ignore disabled settings."""
+    types = {"cpu": WorkerType("cpu", "CPU", 256), "gpu": WorkerType("gpu", "GPU", 256, 512)}
     commands = {"cpu": [sys.executable, "-B", "-m", "backend.worker", "cpu"]}
     gpu = Path(os.getenv("PYPYTHIA_GPU_PYTHON", ""))
     if gpu.is_absolute() and gpu.suffix.lower() == ".exe" and gpu.is_file():
         commands["gpu"] = [str(gpu), "-B", "-m", "backend.worker", "gpu"]
     if not enabled:
-        return commands
-    if not isinstance(configured, dict) or "extension" not in configured:
-        raise ValueError("Provider requires worker_commands.extension in settings.json")
-    for kind, argv in configured.items():
-        if kind not in {"extension", "extension-gpu"}:
-            raise ValueError("Unknown configured worker type")
-        if (
-            not isinstance(argv, list)
-            or not argv
-            or not all(isinstance(arg, str) and arg and "\0" not in arg for arg in argv)
-        ):
-            raise ValueError("Expected a worker command argument list")
-        exe = Path(argv[0])
-        if not exe.is_absolute() or exe.suffix.lower() != ".exe" or not exe.is_file():
-            raise ValueError("Expected an absolute worker executable")
-        commands[kind] = argv.copy()
-    return commands
+        return Registry(types, commands, None)
+    if not isinstance(configured, dict):
+        raise ValueError("Provider required. Configure provider in settings.json")
+    argv = _command(configured.get("command"), "provider")
+    identity, cwd = configured.get("identity"), configured.get("working_directory")
+    if not isinstance(identity, str) or not WORKER_KEY.fullmatch(identity):
+        raise ValueError("Expected a stable provider identity")
+    if (
+        not isinstance(cwd, str)
+        or "\0" in cwd
+        or not Path(cwd).is_absolute()
+        or not Path(cwd).is_dir()
+    ):
+        raise ValueError("Expected an absolute provider working directory")
+    rows = configured.get("workers")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Expected provider worker definitions")
+    for row in rows:
+        worker = _definition(row, limit)
+        if worker.key in types:
+            raise ValueError("Duplicate or reserved worker type")
+        commands[worker.key] = _command(row.get("command"), "worker")
+        types[worker.key] = worker
+    return Registry(types, commands, ProviderLaunch(identity, argv, Path(cwd)))
 
 
 class Child:

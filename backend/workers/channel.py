@@ -30,6 +30,7 @@ class Worker:
         version: str,
         location: Path,
         *,
+        accepts_input_ref: bool,
         cancel: threading.Event | None = None,
     ):
         """Launch the configured worker and require a matching identity and capabilities before use."""
@@ -51,7 +52,7 @@ class Worker:
             ready = self._exchange(pb.Command(initialize=init), "ready", 20, cancel)
             if "diagnostic" not in ready.ready.capabilities:
                 raise RuntimeError("Missing diagnostic capability")
-            if kind.startswith("extension") and "input-ref" not in ready.ready.capabilities:
+            if accepts_input_ref and "input-ref" not in ready.ready.capabilities:
                 raise RuntimeError("Missing provider input reference support")
             self.pid = ready.pid
             event("worker_started", kind=kind, child=self.pid, launcher=self.child.proc.pid)

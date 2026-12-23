@@ -189,7 +189,7 @@ def test_allow_domain_imports():
     )
 
 
-def test_clean_application_and_legacy_imports(tmp_path):
+def test_clean_application_and_adapter_imports(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYPYTHIA_", "PYTHON"))}
     env["OMP_NUM_THREADS"] = "7"
     subprocess.run(
@@ -203,23 +203,26 @@ import os, sys
 before = dict(os.environ)
 from backend.research_engine.engine import Engine
 from backend.domain.diagnostic import Diagnostic, Receipt
-from backend import runtime
-from backend.adapters import runtime as impl
+from backend.adapters import runtime
 assert dict(os.environ) == before
 assert not any(n.split('.')[0] in {'pythia_api','grpc','psycopg','win32job','pyarrow','polars','numpy'} for n in sys.modules)
 class Store:
     def ready(self): return True
     def lookup(self, key): return None
     def commit(self, candidate): return candidate
+from backend.domain.capacity import WorkerType
 class Workers:
+    @property
+    def grant(self): raise AssertionError("Built-in CPU must not depend on provider availability")
+    registry = {'cpu': WorkerType('cpu','CPU',256)}
     def capacity(self): return 'online'
     def compute(self, task): return Receipt(1, 2, 3)
 engine = Engine('a'*64, Store(), Workers())
 assert engine.status().capacity == 'online' and engine.status().database_ready
 assert engine.submit(Diagnostic('a'*8+'-aaaa-aaaa-aaaa-'+'a'*12,'a'*64,'cpu')) == Receipt(1,2,3)
 os.environ['PYPYTHIA_RUNTIME'] = sys.argv[1]
-assert str(runtime.HOME) == str(impl.HOME) == sys.argv[1]
-impl.limit_threads()
+assert str(runtime.HOME) == sys.argv[1]
+runtime.limit_threads()
 for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS','POLARS_MAX_THREADS','ARROW_NUM_THREADS'):
     assert os.environ[key] == '1'
 """,

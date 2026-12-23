@@ -13,6 +13,8 @@ import pytest
 import win32api
 import win32con
 import win32job
+from provider_settings import declaration
+from provider_settings import settings as deployment
 from test_live import cleanup, cli, wait_until
 from test_live_storage import DB, manage
 
@@ -25,13 +27,11 @@ pytestmark = pytest.mark.skipif(
 
 def install_provider(root, monkeypatch):
     fixtures = Path(__file__).parent / "fixtures"
-    shutil.copytree(fixtures / "pythia_core", root / "pythia_core")
+    shutil.copytree(fixtures / "sample_service", root / "sample_service")
     for name in ("platform_pb2.py", "platform_pb2_grpc.py", "launch_pb2.py"):
         binding = Path("pythia_api/v1") / name
         (root / binding.parent).mkdir(parents=True, exist_ok=True)
         shutil.copyfile(binding, root / binding)
-    monkeypatch.setenv("PYPYTHIA_PROVIDER_ROOT", str(root))
-    monkeypatch.setenv("PYPYTHIA_PROVIDER_PYTHON", sys.executable)
 
 
 def configure(runtime, tmp_path, monkeypatch):
@@ -67,7 +67,10 @@ def configure(runtime, tmp_path, monkeypatch):
     cfg.update(
         workers=2,
         job_memory_limit_gib=6,
-        worker_commands={"extension": [str(exe), "-I", "-B", str(script), str(proof)]},
+        provider=deployment(
+            tmp_path / "provider",
+            declaration("quartz", [str(exe), "-I", "-B", str(script), str(proof), "quartz"]),
+        ),
     )
     settings.write_text(json.dumps(cfg))
     monkeypatch.setenv("ENABLE_PYTHIA_CORE", "true")
@@ -110,7 +113,7 @@ def test_dedicated_worker(tmp_path, monkeypatch):
         assert status["provider_ready"] and len(status["cpu_pids"]) == 2
         regular = cli("diagnose", "built-in")
         assert regular["worker_pid"] in status["cpu_pids"] and regular["checksum"] == 2147450880
-        result = cli("diagnose", "configured", "extension")
+        result = cli("diagnose", "configured", "quartz")
         assert result["checksum"] == regular["checksum"] + 17
         assert result["worker_pid"] not in status["cpu_pids"]
         report = json.loads(proof.read_text())
@@ -146,7 +149,7 @@ def test_dedicated_worker(tmp_path, monkeypatch):
                 return current
 
         fresh = wait_until(recovered, seconds=45)
-        child = cli("diagnose", "replacement", "extension")["worker_pid"]
+        child = cli("diagnose", "replacement", "quartz")["worker_pid"]
         children = psutil.Process(fresh["backend_pid"]).children(recursive=True)
         assert child in {p.pid for p in children}
         cli("stop")

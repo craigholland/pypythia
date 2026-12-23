@@ -1,7 +1,7 @@
 {
   "productName": "PyPythia",
   "identifier": "local.pypythia.desktop",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "build": {
     "frontendDist": "../dist"
   },
@@ -9,14 +9,32 @@
     "windows": [
       {
         "title": "PyPythia",
+        "decorations": false,
+        "center": true,
         "visible": false,
-        "width": 1024,
-        "height": 730,
+        "width": 1280,
+        "height": 800,
         "minWidth": 760,
         "minHeight": 560
       }
     ],
     "security": {
+      "capabilities": [
+        {
+          "identifier": "titlebar",
+          "windows": ["main", "research-*"],
+          "permissions": [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-internal-toggle-maximize",
+            "core:window:allow-start-dragging",
+            "core:window:allow-close",
+            "core:window:allow-destroy"
+          ]
+        }
+      ],
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     }
   },

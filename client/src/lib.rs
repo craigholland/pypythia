@@ -11,10 +11,16 @@ use std::{
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use uuid::Uuid;
 
+mod decimal;
+pub mod events;
+
 mod wire {
     tonic::include_proto!("pythia.v1");
 }
 use wire::{platform_client::PlatformClient, Empty, GpuRequest, Submission};
+
+#[cfg(test)]
+mod runtime_contract;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -36,6 +42,33 @@ fn load(file: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(file)?)?)
 }
 
+fn valid_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+// Only expose confirmed offline identities. Missing or malformed state cannot
+// supply a confirmation, even if a caller has observed a failed health probe.
+fn confirmation(info: &Value) -> Option<Value> {
+    let item = &info["transition"];
+    let kind = match info["state"].as_str()? {
+        "failed" => "backend_failed",
+        "stopped" => "backend_stopped",
+        _ => return None,
+    };
+    let id = item["event_id"].as_str()?;
+    let at = item["occurred_at_unix_ms"].as_i64()?;
+    let launch = item["launch"].as_str()?;
+    if !valid_id(id)
+        || at <= 0
+        || item["kind"] != kind
+        || info["launch"] != launch
+        || !(valid_id(launch) || (kind == "backend_stopped" && launch.is_empty()))
+    {
+        return None;
+    }
+    Some(json!({"event_id":id, "occurred_at_unix_ms":at.to_string(), "launch":launch, "kind":kind}))
+}
+
 fn state(dir: &Path) -> Result<Value> {
     if !dir.join("Config/settings.json").is_file() {
         return Err("Initialize a fresh runtime with backend.database init first".into());
@@ -55,10 +88,14 @@ fn state(dir: &Path) -> Result<Value> {
             } else {
                 "Supervisor missing. Use reset to confirm both processes are gone, then start."
             };
-            return Ok(json!({"state":"stale","reason":reason}));
+            return Ok(json!({"state":"stale","reason":reason,
+                "history_incomplete":info["history_incomplete"] == true}));
         }
         if info["state"] == "running" && !owned(dir, "backend.lock")? {
-            return Ok(json!({"state":"recovering","reason":"Waiting for the supervisor."}));
+            return Ok(
+                json!({"state":"recovering","reason":"Waiting for the supervisor.",
+                "history_incomplete":info["history_incomplete"] == true}),
+            );
         }
     }
     Ok(info)
@@ -108,7 +145,12 @@ fn request_path(dir: &Path, label: &str) -> Result<PathBuf> {
 }
 
 fn validate_inputs(executor: &str, dataset: &str) -> Result<()> {
-    if !matches!(executor, "cpu" | "gpu" | "extension" | "extension-gpu") {
+    if executor.is_empty()
+        || executor.len() > 128
+        || !executor.bytes().enumerate().all(|(i, b)| {
+            b.is_ascii_alphanumeric() || b == b'_' || (i > 0 && matches!(b, b'.' | b'-'))
+        })
+    {
         return Err("Unknown executor".into());
     }
     if dataset.len() != 64
@@ -233,9 +275,104 @@ async fn probe(dir: &Path) -> Result<(PlatformClient<Channel>, wire::Health)> {
     Ok((client, health))
 }
 
+// A saved binding can outlive its original worker. Only check registration for
+// a new name. The host still arbitrates eligibility and all durable replay.
+fn validate_new_executor(health: &wire::Health, executor: &str) -> Result<()> {
+    let Some(catalog) = &health.worker_catalog else {
+        return match executor {
+            "cpu" | "gpu" => Ok(()),
+            _ => Err("Worker catalog unavailable. Use a built-in worker.".into()),
+        };
+    };
+    let mut entries = catalog.types.iter().filter_map(|entry| {
+        let req = entry.requirements.as_ref()?;
+        (req.worker_type == executor).then_some((entry, req))
+    });
+    let Some((worker, req)) = entries.next() else {
+        return Err("Unknown executor. Check status for registered worker keys.".into());
+    };
+    let gpu = req.gpu_slots == 1;
+    let supported = match executor {
+        "cpu" => {
+            worker.owner == 1 && !worker.accepts_input_ref && !gpu && !health.cpu_pids.is_empty()
+        }
+        "gpu" => worker.owner == 1 && !worker.accepts_input_ref && gpu && health.gpu_pid != 0,
+        _ => worker.owner == 2 && health.provider_ready && health.provider_enabled,
+    };
+    if entries.next().is_some()
+        || !supported
+        || !worker.available
+        || worker.label.trim().is_empty()
+        || req.cpu_slots != 1
+        || req.memory_mib == 0
+        || req.gpu_slots > 1
+        || gpu != (req.vram_mib > 0)
+        || (gpu && !health.gpu_enabled)
+    {
+        return Err("Worker unavailable or unsupported. Check status.".into());
+    }
+    Ok(())
+}
+
+// One JSON projection for the CLI and desktop. An observation can lose its
+// launch while the RPC is in flight, including the reply to SetGpu.
+fn health_view(
+    mut health: wire::Health,
+    configured: &str,
+    launch: &str,
+    current: &Value,
+) -> Result<Value> {
+    if current["state"] != "running" || current["launch"] != launch {
+        return Ok(json!({"state":"conflict","reason":"Backend launch changed. Refresh status."}));
+    }
+    if let Some(reason) = conflict(&health, configured, launch) {
+        return Ok(json!({"state":"conflict","reason":reason}));
+    }
+    if let Some(resources) = &mut health.resources {
+        for scope in [
+            &mut resources.machine,
+            &mut resources.job,
+            &mut resources.gpu,
+        ] {
+            if let Some(sample) = scope {
+                if sample.observed_at_unix_ms <= 0 {
+                    *scope = None;
+                } else {
+                    sample.utilization_percent = sample
+                        .utilization_percent
+                        .filter(|percent| (0.0..=100.0).contains(percent));
+                }
+            }
+        }
+    }
+    let mut data = serde_json::to_value(health)?;
+    data["state"] = json!("running");
+    Ok(data)
+}
+
 pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value> {
     let dir = runtime_root()?;
-    let mut info = state(&dir)?;
+    let warning = dir.join("State/history-incomplete");
+    let info = state(&dir)?;
+    let incomplete = info["history_incomplete"] == true;
+    let mut result = request(dir, info, action, label, executor).await?;
+    if !matches!(action, "diagnose" | "receipt")
+        && (incomplete
+            || result["event_feed"]["history_incomplete"] == true
+            || warning.try_exists().unwrap_or(true))
+    {
+        result["history_incomplete"] = json!(true);
+    }
+    Ok(result)
+}
+
+async fn request(
+    dir: PathBuf,
+    mut info: Value,
+    action: &str,
+    label: &str,
+    executor: &str,
+) -> Result<Value> {
     match action {
         "open" if info["state"] != "new" => {}
         "start" | "stop" | "restart" | "reset" | "open" => {
@@ -243,7 +380,7 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
             info = state(&dir)?;
         }
         "status" | "diagnose" | "receipt" | "gpu-on" | "gpu-off" => {}
-        _ => return Err("Expected start, status, diagnose NAME [cpu|gpu|extension|extension-gpu], receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
+        _ => return Err("Expected start, status, events [LIMIT [GENERATION SEQUENCE]], diagnose NAME [WORKER_KEY] (see status for worker_catalog), receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
     }
     if info["state"] != "running" {
         if matches!(action, "diagnose" | "receipt" | "gpu-on" | "gpu-off") {
@@ -253,7 +390,11 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
                 .to_owned()
                 .into());
         }
-        return Ok(json!({"state":info["state"],"reason":info["reason"]}));
+        let mut status = json!({"state":info["state"],"reason":info["reason"]});
+        if let Some(item) = confirmation(&info) {
+            status["transition"] = item;
+        }
+        return Ok(status);
     }
     let launch = info["launch"].as_str().unwrap_or_default();
     let configured = env::var("ENABLE_PYTHIA_CORE").unwrap_or_else(|_| "false".into());
@@ -277,6 +418,9 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
         let saved = if lookup {
             read_saved(&request_path(&dir, label)?)?
         } else {
+            if !request_path(&dir, label)?.try_exists()? {
+                validate_new_executor(&health, executor)?;
+            }
             prepare(&dir, label, executor, &health.dataset)?
         };
         let id = saved.submission_id.clone();
@@ -305,14 +449,26 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
             .await?
             .into_inner();
     }
-    let mut data = serde_json::to_value(health)?;
-    data["state"] = json!("running");
-    Ok(data)
+    health_view(health, &configured, launch, &state(&dir)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmations_require_matching_terminal_state_and_bounded_fields() {
+        let mut item = json!({"event_id":"a".repeat(32), "occurred_at_unix_ms":42, "launch":"", "kind":"backend_stopped"});
+        let mut info = json!({"state":"stopped","launch":"","transition":item});
+        info["transition"]["unexpected"] = json!("private");
+        item["occurred_at_unix_ms"] = json!("42");
+        assert_eq!(confirmation(&info), Some(item));
+        info["state"] = json!("unavailable");
+        assert!(confirmation(&info).is_none());
+        info["state"] = json!("stopped");
+        info["transition"]["event_id"] = json!("invalid");
+        assert!(confirmation(&info).is_none());
+    }
 
     #[test]
     fn checks_the_deployment_not_transient_readiness() {
@@ -344,16 +500,16 @@ mod tests {
         for invalid in ["", "../escape", "name.json", &"a".repeat(61)] {
             assert!(request_path(&dir, invalid).is_err());
         }
-        let first = prepare(&dir, "sample", "extension-gpu", &a)?;
+        let first = prepare(&dir, "sample", "sample.accelerator", &a)?;
         assert_eq!(first.dataset, a);
-        assert_eq!(first, prepare(&dir, "sample", "extension-gpu", &b)?);
+        assert_eq!(first, prepare(&dir, "sample", "sample.accelerator", &b)?);
         assert!(prepare(&dir, "sample", "cpu", &b).is_err());
         assert_eq!(first, read_saved(&path)?);
         assert_eq!(prepare(&dir, "next", "cpu", &b)?.dataset, b);
         for (field, invalid) in [
             ("dataset", "x".repeat(64)),
             ("dataset", "a".repeat(63)),
-            ("executor", "bad".to_owned()),
+            ("executor", "../bad".to_owned()),
             ("input_ref", "unexpected".to_owned()),
             ("submission_id", first.submission_id.replace('-', "")),
             ("submission_id", "bad".to_owned()),

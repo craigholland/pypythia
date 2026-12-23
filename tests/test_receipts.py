@@ -8,6 +8,7 @@ import psycopg
 import pytest
 
 from backend.adapters import ledger
+from backend.domain.capacity import WorkerType
 from backend.domain.diagnostic import Diagnostic, Grant, Receipt, Stored
 from backend.domain.errors import CommitUncertain, Draining, StorageFailure, UpgradeRequired
 from backend.research_engine.engine import Engine
@@ -47,6 +48,7 @@ def test_competing_writer_checked_in_service(task):
     store, workers = MagicMock(), MagicMock()
     service = Engine(task.dataset, store, workers)
     store.lookup.return_value = None
+    workers.registry = {"cpu": WorkerType("cpu", "CPU", 256)}
     workers.compute.return_value = Receipt(1, 2, 3)
     store.commit.return_value = Stored(task, Receipt(1, 2, 7))
     assert service.submit(task) == Receipt(1, 2, 7)
@@ -57,11 +59,12 @@ def test_competing_writer_checked_in_service(task):
 
 def test_commit_acknowledgement_lost_then_replayed(db, task):
     workers = MagicMock()
+    workers.registry = {"cpu": WorkerType("cpu", "CPU", 256)}
     workers.compute.return_value = Receipt(2, 3, 4)
     service = Engine(task.dataset, ledger, workers)
     db.execute.return_value.fetchone.side_effect = [
         None,
-        (task.dataset, task.executor, b"", 2, 3, 4),
+        (task.dataset, task.executor, b"", 2, 3, 4, "desktop", None),
     ]
     db.execute.return_value.rowcount = 1
     db.transaction.return_value.__exit__.side_effect = psycopg.OperationalError("connection lost")
@@ -94,14 +97,16 @@ def test_provider_authority_is_per_negotiation(task):
     task = replace(task, executor="extension", input_ref=b"opaque")
     store, workers = MagicMock(), MagicMock()
     service = Engine(task.dataset, store, workers)
-    workers.grant = Grant(("extension",))
+    workers.grant = Grant(("extension",), "lab")
     with pytest.raises(Draining):
-        service.submit(task, Grant(("extension",)))
+        service.submit(task, Grant(("extension",), "lab"))
+    store.lookup.assert_not_called()
+    store.lookup.return_value = None
     with pytest.raises(PermissionError):
         service.submit(replace(task, executor="extension-gpu"), workers.grant)
     with pytest.raises(ValueError):
         service.submit(replace(task, input_ref=b""), workers.grant)
-    store.lookup.assert_not_called()
+    store.lookup.assert_called_once_with(task.key)
 
 
 @pytest.mark.parametrize(

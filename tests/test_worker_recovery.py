@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import psutil
 import pytest
+from provider_settings import declaration, settings
 
 from backend.workers.recovery import Recovery
 
@@ -40,7 +41,17 @@ def host(monkeypatch, tmp_path):
     (tmp_path / "Logs").mkdir()
     clock = SimpleNamespace(now=0)
     monkeypatch.setattr(processes, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    engine = Host("a" * 64, tmp_path, True, {"extension": peer(), "extension-gpu": peer()}, 4096)
+    engine = Host(
+        "a" * 64,
+        tmp_path,
+        True,
+        settings(
+            tmp_path,
+            declaration("extension", peer()),
+            declaration("extension-gpu", peer(), gpu=True),
+        ),
+        4096,
+    )
     engine.pool.commands.update(cpu=peer(), gpu=peer())
     engine.provider.attempts = 2
     engine.provider.next_retry = 1000
@@ -211,3 +222,17 @@ def test_cancel_unready_process(host, tmp_path, action):
     assert time.monotonic() - start < 5
     assert not process.is_running() and not engine.pool.starting and not engine.pool.workers
     assert len(engine.pool.recovery["gpu"].losses) == 1
+
+
+def test_each_real_loss_survives_ordinary_inventory_and_release(host):
+    engine, _ = host
+    observed = []
+    engine.pool.observe = lambda event, key: observed.append((event, key))
+    engine.pool.add("cpu")
+    for _ in range(2):
+        lose(engine, "cpu")
+        complete(engine, "cpu")
+        engine.capacity()
+        engine.poll()
+    engine.pool.disable("cpu")
+    assert observed == [("worker_lost", "cpu"), ("worker_recovered", "cpu")] * 2

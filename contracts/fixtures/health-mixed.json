@@ -1,0 +1,99 @@
+{
+  "contract_major": 1,
+  "backend_pid": 101,
+  "supervisor_pid": 102,
+  "cpu_pids": [
+    12
+  ],
+  "gpu_pid": 7,
+  "gpu_configured": true,
+  "provider_enabled": true,
+  "provider_ready": true,
+  "provider_status": "ready",
+  "features": [
+    "diagnostic"
+  ],
+  "dataset": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "database_ready": true,
+  "launch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "worker_recovery": [
+    {
+      "worker_type": "cpu",
+      "reason": "replacement",
+      "retry_after_seconds": 0,
+      "available": true
+    }
+  ],
+  "gpu_enabled": true,
+  "worker_catalog": {
+    "types": [
+      {
+        "requirements": {
+          "worker_type": "cpu",
+          "cpu_slots": 1,
+          "memory_mib": 256,
+          "gpu_slots": 0,
+          "vram_mib": 0
+        },
+        "label": "CPU",
+        "owner": 1,
+        "accepts_input_ref": false,
+        "available": true,
+        "recovery": {
+          "reason": "replacement",
+          "retry_after_seconds": 0
+        }
+      },
+      {
+        "requirements": {
+          "worker_type": "gpu",
+          "cpu_slots": 1,
+          "memory_mib": 256,
+          "gpu_slots": 1,
+          "vram_mib": 512
+        },
+        "label": "GPU",
+        "owner": 1,
+        "accepts_input_ref": false,
+        "available": true,
+        "recovery": null
+      },
+      {
+        "requirements": {
+          "worker_type": "example-batch",
+          "cpu_slots": 1,
+          "memory_mib": 256,
+          "gpu_slots": 0,
+          "vram_mib": 0
+        },
+        "label": "Example batch",
+        "owner": 2,
+        "accepts_input_ref": true,
+        "available": false,
+        "recovery": {
+          "reason": "cooldown",
+          "retry_after_seconds": 30
+        }
+      }
+    ]
+  },
+  "resources": {
+    "machine": {
+      "observed_at_unix_ms": "1797984000000",
+      "utilization_percent": 0.0,
+      "memory_used_bytes": "0",
+      "memory_limit_bytes": "34359738368"
+    },
+    "job": {
+      "observed_at_unix_ms": "1797984000000",
+      "utilization_percent": null,
+      "memory_used_bytes": null,
+      "memory_limit_bytes": "4294967296"
+    },
+    "gpu": null
+  },
+  "event_feed": {
+    "available": true,
+    "history_incomplete": false
+  }
+}

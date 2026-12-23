@@ -1,9 +1,9 @@
 """Windows process boundary. Each worker reserves its own pipe."""
 
-import os
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from pathlib import Path
 
@@ -14,16 +14,24 @@ from backend.adapters.provider import Session, bootstrap, negotiate, validate
 from backend.adapters.runtime import event
 from backend.domain.errors import Unavailable
 from backend.workers.channel import Worker
-from backend.workers.launch import Child, registry
+from backend.workers.launch import Child, Registry
 from backend.workers.recovery import Recovery
+
+type Observe = Callable[[str, str], None]
+
+
+def ignore(kind: str, worker_type: str) -> None:
+    """Allow isolated worker hosts to run without a journal."""
 
 
 class Pool:
     """One lifecycle writer. Health and dispatch only take the short inventory lock."""
 
-    def __init__(self, enabled: bool, version: str, location: Path, configured: object):
+    def __init__(self, version: str, location: Path, registry: Registry, observe: Observe = ignore):
         """Register commands and initialize independent replacement budgets without launching workers."""
-        self.commands = registry(enabled, configured)
+        self.observe = observe
+        self.types = registry.types
+        self.commands = registry.commands
         self.version = version
         self.location = location
         self.workers: list[Worker] = []
@@ -43,7 +51,7 @@ class Pool:
             for kind in kinds:
                 # Re-enabling a GPU must not bypass its cooldown.
                 if not self.recovery[kind].retry_at:
-                    ready.append(Worker(kind, self.commands[kind], self.version, self.location))
+                    ready.append(self._launch(kind))
         except Exception:
             for worker in ready:
                 worker.close()
@@ -51,6 +59,17 @@ class Pool:
         with self.lock:
             self.targets.update(kinds)
             self.workers.extend(ready)
+
+    def _launch(self, kind: str, cancel: threading.Event | None = None) -> Worker:
+        """Use the same declaration for startup, replacement and cooldown probes."""
+        return Worker(
+            kind,
+            self.commands[kind],
+            self.version,
+            self.location,
+            accepts_input_ref=self.types[kind].accepts_input_ref,
+            cancel=cancel,
+        )
 
     def _detach(self, workers: list[Worker]):
         """Invalidate old snapshots and remove workers while holding the inventory lock."""
@@ -84,10 +103,10 @@ class Pool:
         # next poll would have seen, without charging an intentional release.
         for kind in kinds:
             if self._cancel_start(kind):
-                self.recovery[kind].lost(time.monotonic(), startup=True)
+                self._charge(kind, startup=True)
         for worker in workers:
             if worker.close():
-                self.recovery[worker.kind].lost(time.monotonic())
+                self._charge(worker.kind, startup=False)
 
     def of_kind(self, kind: str):
         """Snapshot workers of one type excluding pipes already marked for retirement."""
@@ -110,11 +129,20 @@ class Pool:
                     issues.append((kind, reason, budget.remaining(now), bool(pids[kind])))
             return pids, issues
 
+    def _charge(self, kind: str, *, startup: bool):
+        """Publish each charged loss once and signal entry into cooldown separately."""
+        budget = self.recovery[kind]
+        exhausted = bool(budget.retry_at)
+        budget.lost(time.monotonic(), startup=startup)
+        self.observe("worker_lost", kind)
+        if budget.retry_at and not exhausted:
+            self.observe("worker_unavailable", kind)
+
     def _lost(self, kind: str, worker: Worker | None):
         """Charge one failure and retire the whole type if its rolling budget is exhausted."""
         budget = self.recovery[kind]
         with self.lock:
-            budget.lost(time.monotonic(), startup=worker is None)
+            self._charge(kind, startup=worker is None)
             # Exhaustion applies to the whole type, even if a sibling survived.
             removed = [
                 w for w in self.workers if w.kind == kind and (budget.retry_at or w is worker)
@@ -151,6 +179,7 @@ class Pool:
             with self.lock:
                 self.workers.append(ready)
                 budget.ready()
+            self.observe("worker_recovered", kind)
 
         # One start per type at a time, including a single probe after exhaustion.
         # Count retiring pipes until the next poll has disposed of them.
@@ -159,9 +188,7 @@ class Pool:
         ):
             return
         cancel = threading.Event()
-        future = self.starters.submit(
-            Worker, kind, self.commands[kind], self.version, self.location, cancel=cancel
-        )
+        future = self.starters.submit(self._launch, kind, cancel)
         self.starting[kind] = future, cancel
 
     def compute(self, executor: str, key: str, input_ref: bytes = b""):
@@ -199,11 +226,12 @@ class Provider:
 
     STABLE_SECONDS = 60
 
-    def __init__(self, dataset: str, commands: dict, memory_mib: int):
+    def __init__(self, dataset: str, registry: Registry, observe: Observe = ignore):
         """Capture required worker kinds and initialize the independent provider retry budget."""
+        self.observe = observe
         self.dataset = dataset
-        self.configured = {"extension", "extension-gpu"}.intersection(commands)
-        self.memory_mib = memory_mib
+        self.launch = registry.provider
+        self.configured = {k: v for k, v in registry.types.items() if v.provider}
         self.child: Child | None = None
         self.session: Session | None = None
         self.reason = "disabled"
@@ -235,30 +263,19 @@ class Provider:
 
     def start(self):
         """Launch an isolated provider and publish its session only after authenticated negotiation."""
-        exe = Path(os.getenv("PYPYTHIA_PROVIDER_PYTHON", ""))
-        root = Path(os.getenv("PYPYTHIA_PROVIDER_ROOT", ""))
-        if (
-            not exe.is_absolute()
-            or not exe.is_file()
-            or exe.suffix.lower() != ".exe"
-            or not root.is_absolute()
-            or not root.is_dir()
-        ):
-            raise ValueError(
-                "Provider required. Set PYPYTHIA_PROVIDER_ROOT and PYPYTHIA_PROVIDER_PYTHON."
-            )
+        if self.launch is None:
+            raise ValueError("Provider required. Configure provider in settings.json")
         data = bootstrap(self.dataset)
         try:
-            self.child = Child(
-                [str(exe), "-B", "-E", "-s", "-m", "pythia_core.provider"], provider_root=root
-            )
+            self.child = Child(self.launch.command, provider_root=self.launch.directory)
             cap = negotiate(self.child.proc.stdin, data)
-            session = validate(data, cap, self.configured, self.memory_mib)
+            session = validate(data, cap, self.configured, self.launch.identity)
             if self.child.proc.poll() is not None:
                 raise ValueError("Provider exited during negotiation")
             self.session = session
             self.reason = "ready"
             self.ready_since = time.monotonic()
+            self.observe("provider_ready", "")
             event("provider_ready", child=self.child.proc.pid)
         except (OSError, psutil.Error, pywintypes.error) as exc:
             self.close()
@@ -281,12 +298,15 @@ class Provider:
             self.close()
             self.reason = "disconnected"
             self.next_retry = time.monotonic() + 1
+            self.observe("provider_lost", "")
             event("provider_lost")
             return
         if time.monotonic() < self.next_retry:
             return
         if self.attempts >= 3:
-            self.reason = "provider retries exhausted"
+            if self.reason != "provider retries exhausted":
+                self.reason = "provider retries exhausted"
+                self.observe("provider_unavailable", "")
             return
         self.attempts += 1
         try:

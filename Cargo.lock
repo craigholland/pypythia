@@ -2496,15 +2496,16 @@ dependencies = [
 
 [[package]]
 name = "pythia"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pythia-client",
+ "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "pythia-client"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -2519,12 +2520,15 @@ dependencies = [
 
 [[package]]
 name = "pythia-desktop"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pythia-client",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "uuid",
+ "windows",
 ]
 
 [[package]]

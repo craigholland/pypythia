@@ -13,36 +13,59 @@ For the optional `gpu` worker, set `PYPYTHIA_GPU_PYTHON` to an absolute path
 as described in the [README](../README.md#live-tests-and-optional-acceleration).
 Both run `-B -m backend.worker` followed by their type.
 
-To use the existing optional provider, stop the backend. Set
-`ENABLE_PYTHIA_CORE=true`, `PYPYTHIA_PROVIDER_PYTHON` and
-`PYPYTHIA_PROVIDER_ROOT` for its capability service. Install a separate v1
-diagnostic worker. Add a `worker_commands` object to the runtime's
-`Config/settings.json`. Substitute the actual executable and installed module
-for this example.
+Stop the backend before editing the protected `Config/settings.json`.
+Add this `provider` section alongside the existing roots and port settings.
+Replace all example values with your approved installation. Choose a unique,
+stable identity for this provider. Never reuse it for a different provider.
 
 ```json
 {
-  "worker_commands": {
-    "extension": ["C:\\Workers\\env\\Scripts\\python.exe", "-I", "-m", "example_worker"]
+  "provider": {
+    "identity": "example-lab",
+    "command": ["C:\\Service\\service.exe", "--serve"],
+    "working_directory": "C:\\Service",
+    "workers": [
+      {
+        "worker_type": "sample-batch",
+        "label": "Batch CPU",
+        "command": ["C:\\Workers\\batch.exe", "--worker"],
+        "cpu_slots": 1,
+        "memory_mib": 256,
+        "gpu_slots": 0,
+        "vram_mib": 0,
+        "accepts_input_ref": true
+      }
+    ]
   }
 }
 ```
 
-Each entry is an argument array starting with an absolute path to a local
-trusted `.exe`. The backend launches it without a shell from the public
-checkout root. Install dependencies into the selected environment. Workers
-receive neither the provider import path nor its installation variables.
-The working directory, host modules and runtime files are not worker APIs.
-These are trusted local programs running as the same Windows user. Job Objects
-manage resources and lifetime, and do not isolate secrets.
+Use case-sensitive identities and keys of 1–128 ASCII letters, digits,
+underscores, dots or hyphens. Start with a letter, digit or underscore.
+Supply a printable label of 1–128 characters. Keys must be unique. The
+built-in `cpu` and `gpu` keys are reserved even without a GPU installation.
+Both commands require an absolute existing .exe and at least one nonblank
+argument. The service runs in its existing absolute directory. Workers run
+in the checkout root. Install their dependencies in their own environments.
+Commands run without a shell. The backend starts each child suspended,
+assigns its nested Job Object, then resumes it. All programs run as the
+same Windows user. Job Objects control resources and lifetime.
 
-The provider must advertise `extension`. Its CPU worker starts at launch.
-Use `diagnose sample-ext extension` with a new request name. For an optional
-`extension-gpu` entry, install a distinct GPU command. `gpu-on` starts it
-alongside the built-in GPU worker and `gpu-off` retires both. Dispatch also
-requires the provider to advertise the requested type. The CPU path never
-requires CUDA. A failed handshake rejects startup or the GPU toggle. Inspect
-`backend.log` and the worker start and loss events in the backend JSONL log.
+Set `ENABLE_PYTHIA_CORE=true` for the host and both clients after installation.
+Startup rejects missing commands, invalid directories, duplicate keys, invalid
+resource values or a declaration that differs from the operator settings.
+Repair the configuration before resetting a failed launch. CPU types start
+at launch. A GPU type requires one GPU slot and positive VRAM in MiB.
+`gpu-on` starts configured GPU types together. `gpu-off` drains them all.
+Each type retains its own replacement budget. Built-in diagnostic declarations
+use one CPU slot and 256 MiB, plus one GPU slot and 512 MiB VRAM for the GPU.
+These describe requirements, not measurements or memory reservations.
+
+Inspect `status` for `worker_catalog.types` and use the exact
+`requirements.worker_type` for `diagnose NAME WORKER_KEY`. Choose a new
+request name for new work. Only an authenticated provider can supply opaque
+references. A worker with `accepts_input_ref` false can still serve desktop
+diagnostics.
 
 Keep the provider disabled until both a compatible service and worker
 are installed. See [provider launch and submission](providers.md) for the
@@ -71,7 +94,7 @@ retrying the same submission. Never send unsolicited frames.
 | `diagnostic` | Echo the saved submission UUID in `result` with positive row count and nonnegative checksum, both fitting signed 64-bit storage. While computing, send a `heartbeat` on this exchange every second. | At most 3 seconds of silence and 10 seconds total |
 | `shutdown` | Echo `shutdown`, flush and exit. | 1 second for the reply, then 1 second to exit |
 
-Provider workers must also advertise `input-ref` in `ready`. A provider
+Workers configured to accept references must also advertise `input-ref` in `ready`. A provider
 diagnostic carries 1–256 opaque bytes in `Diagnostic.input_ref`. The worker
 interprets them. CLI and desktop requests use an empty field. Built-in workers
 reject nonempty references. The existing field numbers remain unchanged.
