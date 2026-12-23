@@ -190,6 +190,46 @@ def test_windows_resume_without_restarting_or_stopping_work(live):
         app.close()
     assert cli("status")["state"] == "stopped"
     missing_assignments(live)
+    missing_primary(live, screens)
+    assert cli("status")["state"] == "stopped"
+
+
+def missing_primary(live, screens):
+    # Simulate a missing primary binding without changing the Windows topology.
+    destination = next((s for s in screens if s["primary"] and s["usable"]), None)
+    if destination is None:
+        destination = next(s for s in reversed(screens) if s["usable"])
+    path = live.parent / "webview/Profile/profile.json"
+    doc = json.loads(path.read_text("utf8"))
+    doc["session"]["windows"] = {}
+    main, designer = doc["layout"]["windows"]
+    main["section"] = "Markets"
+    main["placement"].update(monitor="absent-left", maximized=True)
+    main["placement"]["reference"]["device"] = "absent-left"
+    designer["section"] = "Expression Designer"
+    designer["placement"].update(monitor=destination["name"], maximized=True)
+    designer["placement"]["reference"]["device"] = None
+    path.write_text(json.dumps(doc), "utf8")
+    with desktop() as app:
+        for _ in range(2):
+            status = app.inspect(lambda s: s["subscriptions"] == 2)
+            assert sections(status) == ["Markets", "Expression Designer"]
+            rows = status["layout"]["windows"]
+            assert [row["missing"] for row in rows] == [True, False]
+            assert all(row["display"] == destination["name"] for row in rows)
+            assert not status["layout"]["dirty"]
+            first, second = frames(status)
+            work = destination["work"]
+            scale = destination["scale"]
+            if work["width"] >= 2 * round(760 * scale) and work["height"] >= round(560 * scale):
+                assert work["x"] <= first["x"] < first["x"] + first["width"] <= second["x"]
+                assert second["x"] + second["width"] <= work["x"] + work["width"]
+        app.send("displays")
+        app.send("save-layout")
+        app.wait("SAVED")
+        app.close()
+    saved = json.loads(path.read_text("utf8"))
+    assert saved["layout"]["windows"] == doc["layout"]["windows"]
 
 
 def missing_assignments(live):

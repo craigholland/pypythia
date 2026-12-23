@@ -23,6 +23,7 @@ type Layout = { displays: Display[]; windows: Row[]; dirty: boolean };
 type Operation =
   | { action: "inspect" }
   | { action: "add"; display: string }
+  | { action: "show"; window: string }
   | { action: "move"; window: string; display: string };
 
 function object(v: unknown): v is Record<string, unknown> {

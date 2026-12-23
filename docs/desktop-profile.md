@@ -107,11 +107,19 @@ removes unsaved additions. All windows share one desktop health monitor.
 The native profile keeps the monitor interface identity when Windows supplies
 it. Older placements and monitors without that identity use the Windows
 display name. If a saved monitor is unavailable, the primary opens on a
-reachable display. Use **Review placement** to choose a temporary destination
-for a missing secondary. Even Save Layout keeps the original mapping for
-temporarily relocated windows. Reconnect and use **Refresh displays** to
-return them to their assignments, or reopen the desktop. Restore Saved Layout
-also returns to the saved sections.
+reachable display. If another window is assigned there, the desktop places
+the primary on the left and the other window on the right when each half of
+the work area fits a Research window. Use **Review placement** and **Show**
+to bring an existing secondary forward, including on narrower screens where
+the windows may overlap. If a secondary has no connected display at launch,
+choose a temporary destination beside its entry.
+
+Automatic placement and reconnection leave the layout clean. **Save Layout**
+keeps the original assignments and maximized positions during temporary
+tiling. Reconnect the display to return the windows to their assignments.
+Use **Refresh displays** if Windows has not yet reported the change.
+Restoring or resizing a window yourself after reconnection is a layout edit.
+**Restore Saved Layout** also returns to the saved sections.
 
 ## Recovery
 
@@ -150,6 +158,11 @@ worker with the desktop closed, checks catch-up against the CLI, marks a
 confirmed stop read and verifies a terminal failure and restart against
 the same journal. The fixture checks connected display geometry and
 subscriptions. It simulates
-missing assignments by changing the disposable document. Separately verify
-readability, dragging and independent F11 on physical displays. Check unplug,
-temporary placement and reconnect on an approved test system.
+missing assignments by changing the disposable document. Native unit tests
+simulate topology changes and delayed window events. Separately verify
+readability, dragging and independent F11 on physical displays. On an approved
+test system, save maximized Markets and Expression Designer on separate
+displays. Disconnect each display in turn before launch. Check access to both
+windows, reconnect and confirm both maximize on their original displays
+without an asterisk or a close prompt. Repeat with a deliberate resize to
+check the prompt.

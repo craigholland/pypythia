@@ -906,6 +906,36 @@ test("Displays maps physical monitors, disables small work areas and can recover
   });
 });
 
+test("Review placement brings forward the assigned Designer on the occupied display", async () => {
+  inspect.mockResolvedValue({
+    ...layout,
+    windows: [
+      {
+        ...layout.windows[0],
+        section: "Markets",
+        missing: true,
+        assignment: "left",
+      },
+      {
+        ...layout.windows[0],
+        id: "research-right",
+        section: "Expression Designer",
+      },
+    ],
+  });
+  const main = await mount();
+  await click(button(main, "Review placement"));
+  const dialog = main.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("temporarily sharing a display");
+  expect(dialog.textContent).toContain("Saved display left unavailable");
+  expect(dialog.textContent).not.toContain("Saved display right unavailable");
+  await click(button(dialog, "Show Secondary 1 · Expression Designer"));
+  expect(invoke).toHaveBeenCalledWith("desktop_layout", {
+    operation: { action: "show", window: "research-right" },
+  });
+  expect(dialog.textContent).not.toContain("Unsaved layout");
+});
+
 test("invalid display and window projections cannot drive placement", () => {
   for (const bad of [
     null,
