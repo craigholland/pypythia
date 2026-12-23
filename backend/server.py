@@ -8,6 +8,7 @@ from backend.adapters import ledger
 from backend.adapters.native import contain, take_lock
 from backend.adapters.paths import Storage
 from backend.adapters.runtime import job_memory_limit_bytes, limit_threads, read, write
+from backend.adapters.telemetry import monitor
 from backend.api.host import run
 from backend.market_data import fixture
 from backend.research_engine.engine import Engine
@@ -38,7 +39,8 @@ def main():
     dataset = fixture.resolve(storage.datasets, version)
     host = Host(version, dataset, flag == "true", settings.get("provider"), applied // 2**20)
     try:
-        run(Engine(version, ledger, host), host, settings)
+        with monitor(current["launch"], applied, bool(host.gpu_types)) as resources:
+            run(Engine(version, ledger, host), host, settings, resources=resources)
     finally:
         host.close()
 

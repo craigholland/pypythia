@@ -287,7 +287,15 @@ This host supplies the worker catalog. The CLI lists keys, labels and
 availability in `status`. Run `diagnose NAME WORKER_KEY` for an available
 key. On older hosts without device declarations the new clients offer
 built-in workers for fresh work. Retained requests still support exact retry
-and receipt lookup. The other two capabilities await their implementations.
+and receipt lookup. Event history is still pending.
+
+`status` and the desktop receive the same [resource samples](docs/runtime-v1.md#resource-samples).
+`resources.machine` covers all processors and physical RAM. `resources.job`
+covers the backend and descendants against the configured memory cap.
+`resources.gpu` covers the entire configured device when it can be identified.
+It can be busy while the GPU worker is off. A missing reading is unavailable.
+Check each observation time before using it. Byte counts and timestamps are
+exact decimal strings. No diagnostic or GPU activation is needed to read them.
 
 ## Live tests and optional acceleration
 

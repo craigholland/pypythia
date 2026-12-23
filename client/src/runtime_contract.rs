@@ -22,6 +22,41 @@ fn health_crosses_both_codecs_without_inventing_samples() {
 }
 
 #[test]
+fn runtime_observations_are_exact_and_bound_to_the_returning_launch() {
+    let mut reply: Health =
+        serde_json::from_str(include_str!("../../contracts/fixtures/health-mixed.json")).unwrap();
+    let launch = reply.launch.clone();
+    let state = json!({"state":"running","launch":launch});
+    let view = |reply| super::health_view(reply, "true", &launch, &state).unwrap();
+    let job = reply.resources.as_mut().unwrap().job.as_mut().unwrap();
+    job.memory_used_bytes = Some(u64::MAX);
+    job.utilization_percent = Some(f64::NAN);
+    let captured = Health::decode(reply.encode_to_vec().as_slice()).unwrap();
+    let projection = view(captured);
+    let samples = &projection["resources"];
+    assert_eq!(samples["job"]["memory_used_bytes"], u64::MAX.to_string());
+    assert_eq!(samples["machine"]["memory_used_bytes"], "0");
+    assert_eq!(samples["machine"]["utilization_percent"], 0.0);
+    assert!(samples["job"]["utilization_percent"].is_null());
+    assert!(samples["gpu"].is_null());
+    let newer = json!({"state":"running","launch":"replacement"});
+    let stale = super::health_view(reply.clone(), "true", &launch, &newer).unwrap();
+    assert_eq!(stale["state"], "conflict");
+    assert!(stale.get("resources").is_none());
+    reply
+        .resources
+        .as_mut()
+        .unwrap()
+        .job
+        .as_mut()
+        .unwrap()
+        .observed_at_unix_ms = -1;
+    assert!(view(reply.clone())["resources"]["job"].is_null());
+    reply.launch = "older".into();
+    assert!(view(reply).get("resources").is_none());
+}
+
+#[test]
 fn only_new_requests_require_current_availability() {
     use super::{validate_inputs, validate_new_executor};
     let mut health: Health =

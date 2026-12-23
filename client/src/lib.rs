@@ -282,6 +282,42 @@ fn validate_new_executor(health: &wire::Health, executor: &str) -> Result<()> {
     Ok(())
 }
 
+// One JSON projection for the CLI and desktop. An observation can lose its
+// launch while the RPC is in flight, including the reply to SetGpu.
+fn health_view(
+    mut health: wire::Health,
+    configured: &str,
+    launch: &str,
+    current: &Value,
+) -> Result<Value> {
+    if current["state"] != "running" || current["launch"] != launch {
+        return Ok(json!({"state":"conflict","reason":"Backend launch changed. Refresh status."}));
+    }
+    if let Some(reason) = conflict(&health, configured, launch) {
+        return Ok(json!({"state":"conflict","reason":reason}));
+    }
+    if let Some(resources) = &mut health.resources {
+        for scope in [
+            &mut resources.machine,
+            &mut resources.job,
+            &mut resources.gpu,
+        ] {
+            if let Some(sample) = scope {
+                if sample.observed_at_unix_ms <= 0 {
+                    *scope = None;
+                } else {
+                    sample.utilization_percent = sample
+                        .utilization_percent
+                        .filter(|percent| (0.0..=100.0).contains(percent));
+                }
+            }
+        }
+    }
+    let mut data = serde_json::to_value(health)?;
+    data["state"] = json!("running");
+    Ok(data)
+}
+
 pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value> {
     let dir = runtime_root()?;
     let mut info = state(&dir)?;
@@ -357,9 +393,7 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
             .await?
             .into_inner();
     }
-    let mut data = serde_json::to_value(health)?;
-    data["state"] = json!("running");
-    Ok(data)
+    health_view(health, &configured, launch, &state(&dir)?)
 }
 
 #[cfg(test)]

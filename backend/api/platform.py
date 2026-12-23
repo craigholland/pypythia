@@ -13,6 +13,7 @@ from backend.adapters.rpc import MAJOR, authenticate, require_metadata
 from backend.domain.capacity import Capacity
 from backend.domain.diagnostic import Diagnostic, Grant
 from backend.domain.errors import CommitUncertain, Draining, StorageFailure, UpgradeRequired
+from backend.domain.telemetry import Telemetry
 from backend.research_engine.engine import Engine
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
@@ -55,19 +56,41 @@ def _catalog(current: Capacity) -> pb.WorkerCatalog:
     return catalog
 
 
+def _resources(latest: Telemetry, launch: str) -> pb.ResourceTelemetry:
+    """Publish only this launch's readings, preserving absence and measured zeros."""
+    result = pb.ResourceTelemetry()
+    if latest.launch == launch:
+        for source, target in (
+            (latest.machine, result.machine),
+            (latest.job, result.job),
+            (latest.gpu, result.gpu),
+        ):
+            if source is not None:
+                target.observed_at_unix_ms = source.observed_at_unix_ms
+                if source.utilization_percent is not None:
+                    target.utilization_percent = source.utilization_percent
+                if source.memory_used_bytes is not None:
+                    target.memory_used_bytes = source.memory_used_bytes
+                if source.memory_limit_bytes is not None:
+                    target.memory_limit_bytes = source.memory_limit_bytes
+    return result
+
+
 class Platform(api.PlatformServicer):
     """Serve client operations for one authenticated backend launch."""
 
-    def __init__(self, engine: Engine):
+    def __init__(self, engine: Engine, *, resources: Callable[[], Telemetry] | None = None):
         """Bind the shared application service without starting executors."""
         self.engine = engine
+        self.resources = resources
 
     def health(self):
         """Combine native status with this process's launch and contract metadata."""
         state = self.engine.status()
         current = state.capacity
+        launch = os.environ["PYPYTHIA_LAUNCH"]
         return pb.Health(
-            launch=os.environ["PYPYTHIA_LAUNCH"],
+            launch=launch,
             contract_major=MAJOR,
             backend_pid=os.getpid(),
             supervisor_pid=int(os.environ["PYPYTHIA_SUPERVISOR"]),
@@ -90,6 +113,7 @@ class Platform(api.PlatformServicer):
             provider_status=current.provider_status,
             features=["diagnostic"],
             worker_catalog=_catalog(current),
+            resources=_resources(self.resources(), launch) if self.resources else None,
             dataset=state.dataset,
             database_ready=state.database_ready,
         )
