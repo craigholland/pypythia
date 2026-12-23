@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useRuntime, type Observation } from "./runtime";
 import { Workspace } from "./Workspace";
+import { useProfile } from "./profile";
 import { GrafloriaFlow } from "@grafloria/react";
 import { executors, parseReceipt, type Receipt } from "./health";
 import "./style.css";
@@ -42,9 +43,33 @@ function Diagram({ executor }: { executor: string }) {
 }
 
 export function App({ primary }: { primary: boolean }) {
+  const profile = useProfile();
+  // Install the close listener before accepting edits or reporting a smoke mount.
+  if (profile.guard === "failed")
+    return (
+      <div className="empty" role="alert">
+        <p>Could not set up desktop close handling.</p>
+        <button onClick={() => window.location.reload()}>Retry</button>
+        <button onClick={() => void getCurrentWindow().close()}>
+          Close window
+        </button>
+      </div>
+    );
+  if (profile.guard !== "ready")
+    return <div role="status">Opening workspace…</div>;
+  return <ConnectedWorkspace primary={primary} profile={profile} />;
+}
+
+function ConnectedWorkspace({
+  primary,
+  profile,
+}: {
+  primary: boolean;
+  profile: ReturnType<typeof useProfile>;
+}) {
   const snapshot = useRuntime();
   return (
-    <Workspace primary={primary} snapshot={snapshot}>
+    <Workspace primary={primary} snapshot={snapshot} profile={profile}>
       <Diagnostics s={snapshot} />
     </Workspace>
   );

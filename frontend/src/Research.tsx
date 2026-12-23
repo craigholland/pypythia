@@ -1,16 +1,7 @@
 import { Icon, type SymbolName } from "./Icon";
+import { timeframes, type Section, type View } from "./profile";
 import type { Observation } from "./runtime";
 
-export const sections = [
-  "Overview",
-  "Markets",
-  "Fundamentals",
-  "Indicators",
-  "Expression Designer",
-  "Experiments",
-  "Results",
-] as const;
-export type Section = (typeof sections)[number];
 const purposes = {
   Fundamentals:
     "Explore economic releases and the market conditions around them.",
@@ -18,14 +9,6 @@ const purposes = {
   Experiments: "Set up research runs and follow their progress.",
   Results: "Review completed experiments and compare their outcomes.",
 };
-const timeframes = [
-  ["1W", "Weekly"],
-  ["1D", "Daily"],
-  ["4H", "4 hours"],
-  ["1H", "1 hour"],
-  ["15m", "15 minutes"],
-  ["5m", "5 minutes"],
-];
 
 export function Pending() {
   return <span className="pending">Under Development</span>;
@@ -51,7 +34,12 @@ function Region({
   );
 }
 
-function Markets() {
+type ChartSelection = {
+  timeframe: View["timeframe"];
+  select: (code: View["timeframe"]) => void;
+};
+
+function Markets({ timeframe, select }: ChartSelection) {
   return (
     <div className="board markets">
       <Region name="Instrument and layout" icon="Markets" area="tools" />
@@ -60,7 +48,14 @@ function Markets() {
         {timeframes.map(([code, description]) => (
           <section key={code} className="chart" aria-label={description}>
             <h2>
-              <span className="mono">{code}</span>
+              <button
+                className="mono"
+                aria-label={"Select " + description}
+                aria-pressed={timeframe === code}
+                onClick={() => select(timeframe === code ? null : code)}
+              >
+                {code}
+              </button>
               {description}
             </h2>
             <Pending />
@@ -222,13 +217,15 @@ function Overview({
 
 export function Research({
   section,
+  timeframe,
+  select,
   ...props
-}: { section: Section } & Parameters<typeof Overview>[0]) {
+}: { section: Section } & ChartSelection & Parameters<typeof Overview>[0]) {
   switch (section) {
     case "Overview":
       return <Overview {...props} />;
     case "Markets":
-      return <Markets />;
+      return <Markets timeframe={timeframe} select={select} />;
     case "Expression Designer":
       return <Designer />;
     default:

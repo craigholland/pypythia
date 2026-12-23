@@ -8,30 +8,26 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { version } from "../package.json";
 import { Icon } from "./Icon";
-import { Pending, Research, sections, type Section } from "./Research";
+import { Pending, Research } from "./Research";
+import {
+  sections,
+  type useProfile,
+  type Section,
+  type Preferences,
+} from "./profile";
+import { Clock, Settings } from "./Settings";
 import type { Observation } from "./runtime";
 
 type DialogName =
   "Displays" | "Settings" | "Notifications" | "Runtime Diagnostics";
 
-function Clock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <time className="mono" dateTime={now.toISOString()}>
-      {now.toISOString().slice(11, 19)} UTC
-    </time>
-  );
-}
-
 function StatusBar({
   snapshot: s,
+  preferences,
   open,
 }: {
   snapshot: Observation;
+  preferences: Preferences;
   open: () => void;
 }) {
   const online = s.state === "running";
@@ -67,7 +63,7 @@ function StatusBar({
           : "—"}
       </button>
       <button onClick={open}>Memory —</button>
-      <Clock />
+      <Clock preferences={preferences} />
       <span className="mono">v{version}</span>
     </footer>
   );
@@ -172,10 +168,12 @@ function TitleBar({
 function Panel({
   name,
   close,
+  busy,
   children,
 }: {
   name: DialogName;
   close: () => void;
+  busy: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -185,10 +183,17 @@ function Panel({
     return () => dialog.close();
   }, []);
   return (
-    <dialog ref={ref} aria-label={name} onCancel={close}>
+    <dialog
+      ref={ref}
+      aria-label={name}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) close();
+      }}
+    >
       <div className="panel-heading">
         <h1>{name}</h1>
-        <button aria-label="Close dialog" onClick={close}>
+        <button aria-label="Close dialog" disabled={busy} onClick={close}>
           <Icon name="Close" />
         </button>
       </div>
@@ -200,13 +205,16 @@ function Panel({
 export function Workspace({
   primary,
   snapshot,
+  profile,
   children,
 }: {
   primary: boolean;
   snapshot: Observation;
+  profile: ReturnType<typeof useProfile>;
   children: ReactNode;
 }) {
-  const [active, navigate] = useState<Section>("Overview");
+  const { state, commit, navigate: remember } = profile;
+  const [busy, setBusy] = useState(false);
   const [panel, open] = useState<DialogName | null>(null);
   const [focused, focus] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
@@ -214,6 +222,7 @@ export function Workspace({
   const restore = useRef<HTMLElement | null>(null);
   const diagnostics = () => open("Runtime Diagnostics");
   useEffect(() => {
+    if (!state) return;
     const view = workspace.current!.ownerDocument.defaultView!;
     function keydown(event: KeyboardEvent) {
       if (
@@ -228,7 +237,7 @@ export function Workspace({
     }
     view.addEventListener("keydown", keydown);
     return () => view.removeEventListener("keydown", keydown);
-  }, [panel]);
+  }, [panel, state]);
   useLayoutEffect(() => {
     if (focused) {
       exit.current?.focus();
@@ -237,6 +246,14 @@ export function Workspace({
       restore.current = null;
     }
   }, [focused]);
+  if (!state)
+    return (
+      <div role="status" className="empty">
+        Opening workspace…
+      </div>
+    );
+  const active = state.view.section;
+  const navigate = (section: Section) => remember({ ...state.view, section });
   return (
     <div
       ref={workspace}
@@ -251,6 +268,11 @@ export function Workspace({
         navigate={navigate}
         open={open}
       />
+      {state.warning && !panel && (
+        <div className="profile-warning attention" role="alert">
+          {state.warning}
+        </div>
+      )}
       <main>
         {sections.map((name) => (
           <div
@@ -262,6 +284,8 @@ export function Workspace({
           >
             <Research
               section={name}
+              timeframe={state.view.timeframe}
+              select={(timeframe) => remember({ ...state.view, timeframe })}
               snapshot={snapshot}
               navigate={navigate}
               diagnostics={diagnostics}
@@ -269,7 +293,11 @@ export function Workspace({
           </div>
         ))}
       </main>
-      <StatusBar snapshot={snapshot} open={diagnostics} />
+      <StatusBar
+        snapshot={snapshot}
+        preferences={state.preferences}
+        open={diagnostics}
+      />
       {focused && (
         <button ref={exit} className="exit-focus" onClick={() => focus(false)}>
           <Icon name="Focus" />
@@ -277,15 +305,26 @@ export function Workspace({
         </button>
       )}
       {panel && (
-        <Panel name={panel} close={() => open(null)}>
+        <Panel name={panel} busy={busy} close={() => open(null)}>
+          {state.warning &&
+            (panel === "Runtime Diagnostics" || panel === "Notifications") && (
+              <div className="attention" role="alert">
+                {state.warning}
+              </div>
+            )}
           {panel === "Runtime Diagnostics" ? (
             children
-          ) : panel === "Settings" ? (
-            <button className="settings-link" onClick={diagnostics}>
-              <Icon name="Pulse" />
-              Runtime Diagnostics
-              <Icon name="Arrow" />
-            </button>
+          ) : panel === "Settings" || panel === "Displays" ? (
+            <Settings
+              displays={panel === "Displays"}
+              profile={state}
+              commit={commit}
+              busy={busy}
+              setBusy={setBusy}
+              close={() => open(null)}
+            >
+              {children}
+            </Settings>
           ) : (
             <div className="empty">
               <Icon name={panel} />

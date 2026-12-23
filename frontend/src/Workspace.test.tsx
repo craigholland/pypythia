@@ -4,14 +4,32 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { running } from "./fixtures.test-data";
 import { App } from "./main";
+import { parseProfile, type Edit } from "./profile";
 
 const invoke = vi.hoisted(() => vi.fn());
 const controls = vi.hoisted(() => ({
   minimize: vi.fn(),
   toggleMaximize: vi.fn(),
   close: vi.fn(),
+  destroy: vi.fn(),
 }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => controls }));
+type CloseHandler = (event: { preventDefault: () => void }) => void;
+const listeners = new Set<CloseHandler>();
+const onCloseRequested =
+  vi.fn<(handler: CloseHandler) => Promise<() => void>>();
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ ...controls, onCloseRequested }),
+}));
+
+// Tauri destroys a window automatically if a listener does not cancel the event.
+function nativeClose() {
+  expect(listeners.size).toBe(1);
+  for (const handler of listeners) {
+    const preventDefault = vi.fn();
+    handler({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+  }
+}
 vi.mock("@grafloria/react", () => ({ GrafloriaFlow: () => null }));
 let nextId = 0;
 vi.mock("@tauri-apps/api/core", () => ({
@@ -24,6 +42,20 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const observers = new Map<number, (value: unknown) => void>();
 const roots = new Map<HTMLElement, Root>();
+const defaults = {
+  view: { section: "Overview", timeframe: null },
+  saved: "Overview",
+  preferences: {
+    twelve_hour: false,
+    month_first: false,
+    sunday_first: false,
+    local_clock: false,
+  },
+  warning: null,
+};
+const desktop = vi.fn<(change: Edit | { action: "load" }) => Promise<unknown>>(
+  async (change) => ({ ...defaults, ...change }),
+);
 
 async function mount(primary = true) {
   const container = document.createElement("div");
@@ -73,13 +105,22 @@ beforeEach(() => {
   };
   for (const control of Object.values(controls))
     control.mockReset().mockResolvedValue(undefined);
+  onCloseRequested.mockReset().mockImplementation(async (handler) => {
+    listeners.add(handler);
+    return () => {
+      listeners.delete(handler);
+    };
+  });
+  controls.close.mockImplementation(async () => nativeClose());
   invoke.mockReset().mockImplementation(async (cmd, args) => {
+    if (cmd === "desktop_profile") return desktop(args.change);
     if (cmd === "subscribe") {
       observers.set(args.updates.id, args.updates.onmessage);
       args.updates.onmessage(running);
     }
     if (cmd === "unsubscribe") observers.delete(args.id);
   });
+  desktop.mockClear();
 });
 
 afterEach(async () => {
@@ -91,10 +132,15 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   expect(observers.size).toBe(0);
+  expect(listeners.size).toBe(0);
   expect(
     invoke.mock.calls
       .map(([cmd]) => cmd)
-      .every((cmd) => ["subscribe", "unsubscribe", "mounted"].includes(cmd)),
+      .every((cmd) =>
+        ["subscribe", "unsubscribe", "mounted", "desktop_profile"].includes(
+          cmd,
+        ),
+      ),
   ).toBe(true);
 });
 
@@ -204,13 +250,11 @@ test("F11 is usable from startup and has a visible exit", async () => {
 
 test("primary controls expose diagnostics, placeholders and native actions", async () => {
   const main = await mount();
-  for (const name of ["Displays", "Notifications"]) {
-    await click(button(main, name));
-    expect(main.querySelector("dialog[open]")?.textContent).toContain(
-      "Under Development",
-    );
-    await click(button(main, "Close dialog"));
-  }
+  await click(button(main, "Notifications"));
+  expect(main.querySelector("dialog[open]")?.textContent).toContain(
+    "Under Development",
+  );
+  await click(button(main, "Close dialog"));
   await click(button(main, "Settings"));
   await click(button(main.querySelector("dialog")!, "Runtime Diagnostics"));
   expect(button(main, "Run check").disabled).toBe(false);
@@ -225,4 +269,303 @@ test("primary controls expose diagnostics, placeholders and native actions", asy
   await click(button(main, "Close window"));
   for (const control of Object.values(controls))
     expect(control).toHaveBeenCalledTimes(1);
+});
+
+test("ordinary navigation and chart selection resume without a layout save or startup", async () => {
+  const main = await mount();
+  await click(button(main, "Markets"));
+  await click(button(main, "Select Daily"));
+  expect(button(main, "Select Daily").getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  await click(button(main, "Results"));
+  await f11(document.body);
+  await f11(document.body);
+  await click(button(main, "Close window"));
+  const view = { section: "Results", timeframe: "1D" };
+  expect(desktop).toHaveBeenLastCalledWith({ action: "navigate", view });
+  expect(desktop.mock.calls.map(([c]) => c.action)).toEqual([
+    "load",
+    "load",
+    "navigate",
+    "navigate",
+    "navigate",
+  ]);
+  expect(controls.close).toHaveBeenCalledOnce();
+  await act(async () => roots.get(main)!.render(null));
+  desktop.mockResolvedValueOnce({
+    ...defaults,
+    view,
+    saved: "Expression Designer",
+  });
+  await act(async () => roots.get(main)!.render(<App primary />));
+  expect(main.querySelector("[aria-current]")?.textContent).toBe("Results");
+  expect(button(main, "Select Daily").getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  await click(button(main, "Displays"));
+  expect(main.querySelector("dialog")?.textContent).toContain(
+    "Saved section · Expression Designer",
+  );
+  desktop.mockResolvedValueOnce({
+    ...defaults,
+    view: { section: "Expression Designer", timeframe: null },
+    saved: "Expression Designer",
+  });
+  await click(button(main, "Restore Saved Layout"));
+  expect(desktop).toHaveBeenLastCalledWith({ action: "restore" });
+  expect(main.querySelector("[aria-current]")?.textContent).toBe(
+    "Expression Designer",
+  );
+  expect(observers.size).toBe(1);
+});
+
+test("failed save and confirmed reset in the shared Displays controls", async () => {
+  const main = await mount();
+  await click(button(main, "Open Designer"));
+  await click(button(main, "Settings"));
+  const dialog = main.querySelector("dialog")!;
+  await click(button(dialog, "Displays"));
+  desktop.mockRejectedValueOnce(new Error("Disk unavailable"));
+  await click(button(dialog, "Save Layout"));
+  expect(dialog.querySelector("[role=alert]")?.textContent).toContain(
+    "Disk unavailable",
+  );
+  expect(dialog.textContent).toContain("Current section · Expression Designer");
+  expect(dialog.textContent).toContain("Saved section · Overview");
+  await click(button(dialog, "Save Layout"));
+  expect(desktop).toHaveBeenLastCalledWith({
+    action: "save",
+    view: { section: "Expression Designer", timeframe: null },
+  });
+  await click(button(dialog, "Restore Defaults"));
+  await click(button(dialog, "Keep layout"));
+  expect(desktop.mock.calls.some(([c]) => c.action === "defaults")).toBe(false);
+  await click(button(dialog, "Restore Defaults"));
+  await click(button(dialog, "Confirm Restore Defaults"));
+  expect(desktop).toHaveBeenLastCalledWith({
+    action: "defaults",
+    confirmed: true,
+  });
+  expect(main.querySelector("[aria-current]")?.textContent).toBe("Overview");
+});
+
+test("settings preview, failed commit, Apply, Cancel and OK never restart the backend", async () => {
+  vi.setSystemTime(new Date("2026-12-21T15:05:09Z"));
+  const main = await mount();
+  const clock = () => main.querySelector("footer time")!.textContent;
+  expect(clock()).toBe("2026-12-21 15:05:09 UTC");
+  await click(button(main, "Settings"));
+  const dialog = main.querySelector("dialog")!;
+  expect(
+    Array.from(dialog.querySelectorAll("aside button"), (b) => b.textContent),
+  ).toEqual([
+    "General",
+    "Appearance",
+    "Displays",
+    "Date & Time",
+    "Notifications",
+    "Runtime Diagnostics",
+    "About",
+  ]);
+  await click(button(dialog, "Date & Time"));
+  for (const select of dialog.querySelectorAll("select")) {
+    await act(async () => {
+      select.value = "true";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  const toggle = async () => {
+    await act(async () => dialog.querySelector("input")!.click());
+  };
+  await toggle();
+  expect(dialog.textContent).toContain("Week of 12/20/2026");
+  expect(clock()).not.toContain("local");
+  desktop.mockRejectedValueOnce("Save failed");
+  await click(button(dialog, "OK"));
+  expect(dialog.textContent).toContain("Save failed");
+  expect(dialog.querySelector("input")?.checked).toBe(true);
+  expect(clock()).not.toContain("local");
+  await click(button(dialog, "Apply"));
+  expect(clock()).toContain("12/21/2026 03:05:09 PM UTC");
+  expect(clock()).toContain("local");
+  expect(main.querySelector("footer time")?.getAttribute("datetime")).toBe(
+    "2026-12-21T15:05:09.000Z",
+  );
+  await toggle();
+  await click(button(dialog, "Cancel"));
+  expect(clock()).toContain("local");
+  await click(button(main, "Settings"));
+  await click(button(main.querySelector("dialog")!, "Date & Time"));
+  await act(async () =>
+    main
+      .querySelector("dialog input")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  await click(button(main, "OK"));
+  expect(main.querySelector("dialog")).toBeNull();
+  expect(clock()).not.toContain("local");
+  expect(
+    desktop.mock.calls.filter(([c]) => c.action === "preferences"),
+  ).toHaveLength(3);
+});
+
+test.each(["title bar", "Windows"])(
+  "%s close waits for the whole queue, including edits during the drain",
+  async (route) => {
+    const main = await mount();
+    let resolve!: (value: unknown) => void;
+    desktop.mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    await click(button(main, "Markets"));
+    await click(button(main, "Select Daily"));
+    if (route === "title bar") await click(button(main, "Close window"));
+    else nativeClose();
+    nativeClose();
+    expect(controls.destroy).not.toHaveBeenCalled();
+    await click(button(main, "Results"));
+    let finish!: (value: unknown) => void;
+    desktop.mockImplementationOnce(async (change) => ({
+      ...defaults,
+      ...change,
+    }));
+    desktop.mockReturnValueOnce(
+      new Promise((r) => {
+        finish = r;
+      }),
+    );
+    await act(async () =>
+      resolve({ ...defaults, view: { section: "Markets", timeframe: null } }),
+    );
+    expect(main.querySelector("[aria-current]")?.textContent).toBe("Results");
+    expect(controls.destroy).not.toHaveBeenCalled();
+    expect(desktop).toHaveBeenCalledWith({
+      action: "navigate",
+      view: { section: "Markets", timeframe: "1D" },
+    });
+    const view = { section: "Results", timeframe: "1D" };
+    expect(desktop).toHaveBeenLastCalledWith({ action: "navigate", view });
+    await act(async () => {
+      finish({ ...defaults, view });
+    });
+    nativeClose();
+    expect(controls.destroy).toHaveBeenCalledOnce();
+    expect(controls.close).toHaveBeenCalledTimes(route === "title bar" ? 1 : 0);
+  },
+);
+
+test("failed navigation stays visible across preferences and requires another close", async () => {
+  const main = await mount();
+  desktop.mockRejectedValueOnce("Disk unavailable");
+  await click(button(main, "Results"));
+  await click(button(main, "Settings"));
+  const dialog = main.querySelector("dialog")!;
+  await click(button(dialog, "Date & Time"));
+  await act(async () => dialog.querySelector("input")!.click());
+  await click(button(dialog, "OK"));
+  expect(desktop).toHaveBeenLastCalledWith(
+    expect.objectContaining({ action: "preferences" }),
+  );
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "Disk unavailable",
+  );
+  await act(async () => nativeClose());
+  expect(controls.destroy).not.toHaveBeenCalled();
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "close again",
+  );
+  expect(main.querySelector("[aria-current]")?.textContent).toBe("Results");
+  await act(async () => nativeClose());
+  expect(controls.destroy).toHaveBeenCalledOnce();
+});
+
+test("a failed write during close and a failed destroy can both be retried", async () => {
+  const main = await mount();
+  let reject!: () => void;
+  desktop.mockReturnValueOnce(
+    new Promise((_, fail) => {
+      reject = () => fail("Busy");
+    }),
+  );
+  await click(button(main, "Markets"));
+  nativeClose();
+  nativeClose();
+  await act(async () => reject());
+  expect(controls.destroy).not.toHaveBeenCalled();
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "close again",
+  );
+  await click(button(main, "Results"));
+  controls.destroy.mockRejectedValueOnce("Busy");
+  await act(async () => nativeClose());
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "Could not close",
+  );
+  await click(button(main, "Overview"));
+  expect(desktop).toHaveBeenLastCalledWith({
+    action: "navigate",
+    view: defaults.view,
+  });
+  await act(async () => nativeClose());
+  expect(controls.destroy).toHaveBeenCalledTimes(2);
+});
+
+test("a retired StrictMode listener cancels implicit destruction and unregisters even if late", async () => {
+  let register!: (unlisten: () => void) => void;
+  onCloseRequested.mockReturnValueOnce(
+    new Promise((resolve) => {
+      register = resolve;
+    }),
+  );
+  const main = await mount();
+  const preventDefault = vi.fn();
+  onCloseRequested.mock.calls[0][0]({ preventDefault });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  const unlisten = vi.fn();
+  await act(async () => register(unlisten));
+  expect(unlisten).toHaveBeenCalledOnce();
+  let finish!: (value: unknown) => void;
+  desktop.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await click(button(main, "Markets"));
+  nativeClose();
+  await act(async () => roots.get(main)!.unmount());
+  roots.delete(main);
+  main.remove();
+  await act(async () => finish(defaults));
+  expect(controls.destroy).not.toHaveBeenCalled();
+});
+
+test("listener failure blocks edits before any window can lose its pending queue", async () => {
+  onCloseRequested.mockRejectedValue("Unavailable");
+  const main = await mount();
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "close handling",
+  );
+  expect(main.querySelector("nav")).toBeNull();
+  expect(button(main, "Retry")).toBeTruthy();
+  expect(observers.size).toBe(0);
+});
+
+test("typed boundary rejects malformed native state", async () => {
+  for (const reply of [
+    null,
+    { ...defaults, saved: "Missing" },
+    { ...defaults, view: { section: "Results", timeframe: "never" } },
+    { ...defaults, preferences: { ...defaults.preferences, local_clock: 1 } },
+  ])
+    expect(() => parseProfile(reply)).toThrow("Invalid desktop profile");
+  desktop.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+  const main = await mount();
+  expect(main.querySelector("[role=alert]")?.textContent).toContain(
+    "Invalid desktop profile",
+  );
+  expect(main.querySelector("[aria-current]")?.textContent).toBe("Overview");
+  expect(button(main, "Backend running")).toBeTruthy();
 });
