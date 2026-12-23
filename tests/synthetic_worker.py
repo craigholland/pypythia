@@ -31,7 +31,7 @@ def main():
     assert importlib.util.find_spec("backend") is None
     init = command()
     binding = init.identity
-    expected = "extension-gpu" if sys.argv[2:] == ["gpu"] else "extension"
+    expected = sys.argv[2]
     assert binding.major == 1 and binding.worker_type == expected
     path = Path(init.initialize.read_path)
     data = path.read_bytes()

@@ -42,7 +42,7 @@ def test_committed_receipt_skips_dispatch_and_inactive_check():
 
 def test_interrupted_owner_wakes_retry_and_releases_id():
     task = Diagnostic(str(uuid.uuid4()), "a" * 64, "extension", b"input")
-    session = Grant(("extension",))
+    session = Grant(("extension",), "lab")
     store, workers = MagicMock(), MagicMock(grant=session)
     service = Engine(task.dataset, store, workers)
     entered, joined = threading.Event(), threading.Event()
@@ -72,7 +72,7 @@ def test_interrupted_owner_wakes_retry_and_releases_id():
     store.commit.assert_not_called()
     workers.compute = MagicMock(return_value=Receipt(1, 2, 3))
     assert service.submit(task, session) == Receipt(1, 2, 3)
-    store.commit.assert_called_once_with(Stored(task, Receipt(1, 2, 3)))
+    store.commit.assert_called_once_with(Stored(task, Receipt(1, 2, 3), task.caller(session)))
 
 
 def test_file_identity(tmp_path):

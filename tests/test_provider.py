@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from provider_settings import declaration, settings
 
 from pythia_api.v1 import launch_pb2
 from pythia_api.v1 import platform_pb2 as pb
@@ -13,9 +14,8 @@ from pythia_api.v1 import platform_pb2 as pb
 @pytest.fixture
 def provider(monkeypatch, tmp_path):
     monkeypatch.setenv("PYPYTHIA_HOME", str(tmp_path))
-    monkeypatch.setenv("PYPYTHIA_PROVIDER_ROOT", str(tmp_path))
-    monkeypatch.setenv("PYPYTHIA_PROVIDER_PYTHON", sys.executable)
     from backend.workers import processes as proc
+    from backend.workers.launch import registry
 
     clock = SimpleNamespace(now=0.0, handshake=0.0)
     cap = pb.Capabilities(
@@ -23,7 +23,8 @@ def provider(monkeypatch, tmp_path):
         features=["extension"],
         workers=[pb.WorkerRequirement(worker_type="extension", cpu_slots=1, memory_mib=512)],
     )
-    host = proc.Provider("a" * 64, {"extension": []}, 4096)
+    config = settings(tmp_path, declaration("extension", [sys.executable, "-B"], memory=512))
+    host = proc.Provider("a" * 64, registry(True, config, 4096))
 
     def negotiate(pipe, data):
         assert not host.active and host.ready_since is None
@@ -114,7 +115,7 @@ def test_initial_deployment_must_be_compatible(provider, monkeypatch):
     cap.contract_major += 1
     with pytest.raises(ValueError, match="Incompatible"):
         host.start()
-    monkeypatch.delenv("PYPYTHIA_PROVIDER_ROOT")
+    host.launch = None
     with pytest.raises(ValueError, match="Provider required"):
         host.start()
     assert host.proc is None and not host.features and host.attempts == 0
@@ -130,7 +131,7 @@ def test_replaced_session_cannot_dispatch_or_receive_replay(
     host, _, _ = provider
     host.start()
     original = host.active
-    from backend.domain.diagnostic import Receipt, Stored
+    from backend.domain.diagnostic import Caller, Receipt, Stored
     from backend.domain.errors import Draining
     from backend.workers.host import Host
 
@@ -145,7 +146,7 @@ def test_replaced_session_cannot_dispatch_or_receive_replay(
         host.close()
         host.start()
         assert host.active is not original
-        return Stored(task, Receipt(1, 2, 3)) if replay else None
+        return Stored(task, Receipt(1, 2, 3), Caller("provider", "sample-lab")) if replay else None
 
     storage.lookup.side_effect = wait_for_ledger
     with pytest.raises(Draining):

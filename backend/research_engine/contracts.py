@@ -1,8 +1,9 @@
 """External capabilities required to submit and inspect diagnostics."""
 
+from collections.abc import Mapping
 from typing import Protocol
 
-from backend.domain.capacity import Capacity
+from backend.domain.capacity import Capacity, WorkerType
 from backend.domain.diagnostic import Diagnostic, Grant, Receipt, Stored
 
 
@@ -39,6 +40,11 @@ class Receipts(Protocol):
 
 class Executors(Protocol):
     """The host supplies live execution and observations without exposing process handles."""
+
+    @property
+    def registry(self) -> Mapping[str, WorkerType]:
+        """Return the trusted worker definitions for this launch."""
+        ...
 
     @property
     def grant(self) -> Grant | None:

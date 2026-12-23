@@ -2,22 +2,16 @@ import { expect, test } from "vitest";
 import { executors, parseReceipt, parseSnapshot } from "./health";
 import { running, receipt } from "./fixtures.test-data";
 
-test("only active and compatible executors are offered", () => {
+test("legacy feature strings alone cannot describe provider resource requirements", () => {
   const active = {
     ...running,
     provider_enabled: true,
     provider_ready: true,
     features: ["diagnostic", "extension", "extension-gpu"],
   };
-  expect(executors(active)).toEqual([
-    "cpu",
-    "gpu",
-    "extension",
-    "extension-gpu",
-  ]);
+  expect(executors(active)).toEqual(["cpu", "gpu"]);
   expect(executors({ ...active, gpu_enabled: false, gpu_pid: 0 })).toEqual([
     "cpu",
-    "extension",
   ]);
   expect(executors({ ...active, cpu_pids: [], provider_ready: false })).toEqual(
     ["gpu"],

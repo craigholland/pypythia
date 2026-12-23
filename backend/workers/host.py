@@ -6,6 +6,7 @@ from pathlib import Path
 from backend.domain.capacity import Capacity, RecoveryStatus
 from backend.domain.diagnostic import Diagnostic, Grant, Receipt
 from backend.domain.errors import Draining
+from backend.workers.launch import registry
 from backend.workers.processes import Pool, Provider
 
 
@@ -17,8 +18,11 @@ class Host:
     ):
         """Build the configured pool and provider without launching child processes."""
         self.enabled = enabled
-        self.pool = Pool(enabled, dataset, location, configured)
-        self.provider = Provider(dataset, self.pool.commands, memory_mib)
+        definition = registry(enabled, configured, memory_mib)
+        self.registry = definition.types
+        self.pool = Pool(dataset, location, definition)
+        self.provider = Provider(dataset, definition)
+        self.gpu_types = tuple(k for k in self.pool.commands if self.registry[k].gpu)
         # Only pool lifecycle writers serialize. Health and submissions never
         # need this lock, even while a process starts or drains its pipe.
         self.maintenance = threading.Lock()
@@ -33,15 +37,21 @@ class Host:
     def capacity(self) -> Capacity:
         """Snapshot process IDs, replacement delays and negotiated provider features."""
         pids, issues = self.pool.inventory()
+        features = self.provider.features
+        available = frozenset(
+            k for k in pids if pids[k] and (not self.registry[k].provider or k in features)
+        )
         return Capacity(
             cpu_pids=tuple(pids.get("cpu", ())),
             gpu_pid=pids["gpu"][0] if pids.get("gpu") else 0,
-            gpu_enabled="gpu" in pids,
-            gpu_configured="gpu" in self.pool.commands,
+            gpu_enabled=any(k in pids for k in self.gpu_types),
+            gpu_configured=bool(self.gpu_types),
             recovery=tuple(RecoveryStatus(*issue) for issue in issues),
             provider_enabled=self.enabled,
             provider_status=self.provider.reason,
-            features=self.provider.features,
+            features=features,
+            workers=tuple(self.registry.values()),
+            available=available,
         )
 
     def compute(self, task: Diagnostic) -> Receipt:
@@ -49,13 +59,15 @@ class Host:
         return Receipt(*self.pool.compute(task.executor, task.key, task.input_ref))
 
     def start(self, count: int):
-        """Start the requested CPUs and negotiate any required extension before serving."""
+        """Start the requested CPUs and negotiate any required provider before serving."""
         if not isinstance(count, int) or not 1 <= count <= 4:
             raise ValueError("Configure one to four CPU workers")
         for _ in range(count):
             self.pool.add("cpu")
         if self.enabled:
-            self.pool.add("extension")
+            self.pool.add(
+                *(k for k, spec in self.registry.items() if spec.provider and not spec.gpu)
+            )
             self.provider.start()
 
     def poll(self):
@@ -77,16 +89,15 @@ class Host:
         with self.maintenance:
             if self.draining:
                 raise Draining("Draining")
-            active = "gpu" in self.pool.targets
+            active = any(k in self.pool.targets for k in self.gpu_types)
             if enabled and not active:
                 try:
-                    kinds = ["gpu"]
-                    if "extension-gpu" in self.pool.commands:
-                        kinds.append("extension-gpu")
-                    self.pool.add(*kinds)
+                    if not self.gpu_types:
+                        raise ValueError("No GPU worker configured")
+                    self.pool.add(*self.gpu_types)
                 except KeyError, ValueError, OSError:
                     raise ValueError(
                         "Check GPU worker commands, PYPYTHIA_GPU_PYTHON and CUDA"
                     ) from None
             elif not enabled and active:
-                self.pool.disable("gpu", "extension-gpu")
+                self.pool.disable(*self.gpu_types)

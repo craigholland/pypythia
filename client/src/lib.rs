@@ -113,7 +113,12 @@ fn request_path(dir: &Path, label: &str) -> Result<PathBuf> {
 }
 
 fn validate_inputs(executor: &str, dataset: &str) -> Result<()> {
-    if !matches!(executor, "cpu" | "gpu" | "extension" | "extension-gpu") {
+    if executor.is_empty()
+        || executor.len() > 128
+        || !executor.bytes().enumerate().all(|(i, b)| {
+            b.is_ascii_alphanumeric() || b == b'_' || (i > 0 && matches!(b, b'.' | b'-'))
+        })
+    {
         return Err("Unknown executor".into());
     }
     if dataset.len() != 64
@@ -238,6 +243,45 @@ async fn probe(dir: &Path) -> Result<(PlatformClient<Channel>, wire::Health)> {
     Ok((client, health))
 }
 
+// A saved binding can outlive its original worker. Only check registration for
+// a new name. The host still arbitrates eligibility and all durable replay.
+fn validate_new_executor(health: &wire::Health, executor: &str) -> Result<()> {
+    let Some(catalog) = &health.worker_catalog else {
+        return match executor {
+            "cpu" | "gpu" => Ok(()),
+            _ => Err("Worker catalog unavailable. Use a built-in worker.".into()),
+        };
+    };
+    let mut entries = catalog.types.iter().filter_map(|entry| {
+        let req = entry.requirements.as_ref()?;
+        (req.worker_type == executor).then_some((entry, req))
+    });
+    let Some((worker, req)) = entries.next() else {
+        return Err("Unknown executor. Check status for registered worker keys.".into());
+    };
+    let gpu = req.gpu_slots == 1;
+    let supported = match executor {
+        "cpu" => {
+            worker.owner == 1 && !worker.accepts_input_ref && !gpu && !health.cpu_pids.is_empty()
+        }
+        "gpu" => worker.owner == 1 && !worker.accepts_input_ref && gpu && health.gpu_pid != 0,
+        _ => worker.owner == 2 && health.provider_ready && health.provider_enabled,
+    };
+    if entries.next().is_some()
+        || !supported
+        || !worker.available
+        || worker.label.trim().is_empty()
+        || req.cpu_slots != 1
+        || req.memory_mib == 0
+        || req.gpu_slots > 1
+        || gpu != (req.vram_mib > 0)
+        || (gpu && !health.gpu_enabled)
+    {
+        return Err("Worker unavailable or unsupported. Check status.".into());
+    }
+    Ok(())
+}
+
 pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value> {
     let dir = runtime_root()?;
     let mut info = state(&dir)?;
@@ -248,7 +292,7 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
             info = state(&dir)?;
         }
         "status" | "diagnose" | "receipt" | "gpu-on" | "gpu-off" => {}
-        _ => return Err("Expected start, status, diagnose NAME [cpu|gpu|extension|extension-gpu], receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
+        _ => return Err("Expected start, status, diagnose NAME [WORKER_KEY] (see status for worker_catalog), receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
     }
     if info["state"] != "running" {
         if matches!(action, "diagnose" | "receipt" | "gpu-on" | "gpu-off") {
@@ -282,6 +326,9 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
         let saved = if lookup {
             read_saved(&request_path(&dir, label)?)?
         } else {
+            if !request_path(&dir, label)?.try_exists()? {
+                validate_new_executor(&health, executor)?;
+            }
             prepare(&dir, label, executor, &health.dataset)?
         };
         let id = saved.submission_id.clone();
@@ -349,16 +396,16 @@ mod tests {
         for invalid in ["", "../escape", "name.json", &"a".repeat(61)] {
             assert!(request_path(&dir, invalid).is_err());
         }
-        let first = prepare(&dir, "sample", "extension-gpu", &a)?;
+        let first = prepare(&dir, "sample", "sample.accelerator", &a)?;
         assert_eq!(first.dataset, a);
-        assert_eq!(first, prepare(&dir, "sample", "extension-gpu", &b)?);
+        assert_eq!(first, prepare(&dir, "sample", "sample.accelerator", &b)?);
         assert!(prepare(&dir, "sample", "cpu", &b).is_err());
         assert_eq!(first, read_saved(&path)?);
         assert_eq!(prepare(&dir, "next", "cpu", &b)?.dataset, b);
         for (field, invalid) in [
             ("dataset", "x".repeat(64)),
             ("dataset", "a".repeat(63)),
-            ("executor", "bad".to_owned()),
+            ("executor", "../bad".to_owned()),
             ("input_ref", "unexpected".to_owned()),
             ("submission_id", first.submission_id.replace('-', "")),
             ("submission_id", "bad".to_owned()),

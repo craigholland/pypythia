@@ -201,12 +201,12 @@ The new request `next` runs on B and returns `2147516416`. To switch back, use
 
 ### Existing development databases
 
-New installations include provider input references. For a development
-runtime that already uses the separate roots above but predates this field,
-stop the backend, leave its PostgreSQL cluster running and execute
-`& $python -m backend.database upgrade` once before starting this version.
-The command adds the missing column and preserves existing client receipts.
-It is safe to repeat. It does not convert older directory layouts.
+The ledger now binds receipts to caller scope and stable provider identity.
+For a previous separate-root runtime, back up the installation, stop the
+backend, leave PostgreSQL running and execute `& $python -m backend.database upgrade`.
+Follow the [upgrade and rollback procedure](docs/providers.md#identity-upgrade-and-rollback)
+before enabling a provider. Old provider receipts remain inaccessible until
+ownership is verified. Directory layouts are unchanged.
 
 ### Backend memory
 
@@ -241,22 +241,22 @@ disconnect restarts the clock. If the budget runs out, status reports
 `provider retries exhausted`. Ordinary CPU diagnostics remain available.
 Repair the provider and restart the backend to try again.
 
-Worker recovery is independent of both budgets. Each type (`cpu`, `gpu`,
-`extension` and `extension-gpu`) shares a rolling history across its instances.
+Worker recovery is independent of both budgets. Each registered type
+shares a rolling history across its instances.
 During operation each lost worker or failed replacement counts once. A loss
 ages out after 60 seconds. The fourth loss in that window takes just that type
 out of service. The backend continues serving other types on the same launch.
 An already committed diagnostic can still replay its receipt.
 
 Check `status` or the desktop for the affected type and reason. In
-`worker_recovery`, `available` indicates whether another instance can serve
+`worker_catalog.types`, `available` indicates whether another instance can serve
 work, and `retry_after_seconds` counts down to the next attempt. After 60
 seconds the backend starts one replacement. Zero means it is waiting for
 readiness. A failed probe starts another 60-second cooldown. Once ready,
 the worker can serve requests while any remaining capacity is restored.
 Retry an interrupted diagnostic with its saved name. If failures repeat,
 inspect the worker events in the backend JSONL log and repair the command
-or its environment. Stop cancels recovery. Releasing the GPU disables both
+or its environment. Stop cancels recovery. Releasing the GPU disables all
 GPU types even when a worker is missing. Re-enabling respects any remaining
 cooldown.
 
@@ -283,7 +283,11 @@ request until the client reconnects and verifies the new launch.
 
 The [v1 runtime contracts](docs/runtime-v1.md) define optional worker catalogs,
 resource samples and event history. Use capability presence to detect support.
-The schema alone does not enable these services.
+This host supplies the worker catalog. The CLI lists keys, labels and
+availability in `status`. Run `diagnose NAME WORKER_KEY` for an available
+key. On older hosts without device declarations the new clients offer
+built-in workers for fresh work. Retained requests still support exact retry
+and receipt lookup. The other two capabilities await their implementations.
 
 ## Live tests and optional acceleration
 

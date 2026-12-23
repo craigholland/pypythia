@@ -4,6 +4,23 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class WorkerType:
+    """Fixed requirements for one CPU slot and optionally one GPU slot."""
+
+    key: str
+    label: str
+    memory_mib: int
+    vram_mib: int = 0
+    provider: bool = False
+    accepts_input_ref: bool = False
+
+    @property
+    def gpu(self) -> bool:
+        """Return whether dispatch requires an enabled GPU."""
+        return self.vram_mib > 0
+
+
+@dataclass(frozen=True)
 class RecoveryStatus:
     """Seconds to retry a worker type and whether any sibling can currently serve."""
 
@@ -25,3 +42,5 @@ class Capacity:
     provider_enabled: bool
     provider_status: str
     features: tuple[str, ...]
+    workers: tuple[WorkerType, ...]
+    available: frozenset[str]

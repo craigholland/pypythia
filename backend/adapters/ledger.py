@@ -3,7 +3,7 @@
 import psycopg
 
 from backend.adapters.runtime import connection
-from backend.domain.diagnostic import Diagnostic, Receipt, Stored
+from backend.domain.diagnostic import Caller, Diagnostic, Receipt, Stored
 from backend.domain.errors import CommitUncertain, StorageFailure, UpgradeRequired
 
 
@@ -11,7 +11,7 @@ def ready() -> bool:
     """Check access to the current receipt schema without reading a particular request."""
     try:
         with connection() as db:
-            db.execute("SELECT input_ref FROM diagnostics LIMIT 1")
+            db.execute("SELECT input_ref,caller_scope,provider_id FROM diagnostics LIMIT 1")
         return True
     except psycopg.Error, OSError, KeyError, ValueError:
         return False
@@ -20,14 +20,18 @@ def ready() -> bool:
 def _read(db, key: str) -> Stored | None:
     """Map the fixed projection inside the adapter using the caller's connection."""
     saved = db.execute(
-        "SELECT dataset,executor,input_ref,row_count,checksum,worker_pid "
+        "SELECT dataset,executor,input_ref,row_count,checksum,worker_pid,caller_scope,provider_id "
         "FROM diagnostics WHERE submission_id=%s",
         (key,),
     ).fetchone()
     if saved is None:
         return None
-    version, executor, reference, rows, checksum, pid = saved
-    return Stored(Diagnostic(key, version, executor, reference), Receipt(rows, checksum, pid))
+    version, executor, reference, rows, checksum, pid, scope, owner = saved
+    return Stored(
+        Diagnostic(key, version, executor, reference),
+        Receipt(rows, checksum, pid),
+        Caller(scope, owner),
+    )
 
 
 def lookup(key: str) -> Stored | None:
@@ -45,7 +49,7 @@ def commit(candidate: Stored) -> Stored:
     """Insert a completed pair once, returning a concurrent winner without overwriting it.
 
     Raises:
-        UpgradeRequired: The input reference column is missing.
+        UpgradeRequired: The reference or caller binding columns are missing.
         StorageFailure: No insert was accepted or the conflicting row cannot be read.
         CommitUncertain: An inserted row may have committed before contact was lost.
     """
@@ -54,8 +58,8 @@ def commit(candidate: Stored) -> Stored:
     try:
         with connection() as db, db.transaction() as transaction:
             inserted = db.execute(
-                "INSERT INTO diagnostics(submission_id,dataset,executor,input_ref,row_count,checksum,worker_pid) "
-                "VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (submission_id) DO NOTHING",
+                "INSERT INTO diagnostics(submission_id,dataset,executor,input_ref,row_count,checksum,worker_pid,caller_scope,provider_id) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (submission_id) DO NOTHING",
                 (
                     request.key,
                     request.dataset,
@@ -64,6 +68,8 @@ def commit(candidate: Stored) -> Stored:
                     receipt.rows,
                     receipt.checksum,
                     receipt.pid,
+                    candidate.caller.scope,
+                    candidate.caller.provider_id,
                 ),
             )
             if inserted.rowcount == 1:

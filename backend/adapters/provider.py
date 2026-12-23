@@ -11,6 +11,7 @@ from backend.adapters.database import tls_identity
 from backend.adapters.paths import credential
 from backend.adapters.rpc import MAJOR, channel
 from backend.adapters.runtime import read
+from backend.domain.capacity import WorkerType
 from backend.domain.diagnostic import Grant
 from pythia_api.v1 import launch_pb2 as launch
 from pythia_api.v1 import platform_pb2 as pb
@@ -79,7 +80,10 @@ def negotiate(pipe, data: launch.ProviderLaunch) -> pb.Capabilities:
 
 
 def validate(
-    data: launch.ProviderLaunch, cap: pb.Capabilities, configured: set[str], limit: int
+    data: launch.ProviderLaunch,
+    cap: pb.Capabilities,
+    configured: dict[str, WorkerType],
+    identity: str,
 ) -> Session:
     """Bind an instance grant only after matching identity, worker types and resource bounds."""
     types = {w.worker_type for w in cap.workers}
@@ -87,20 +91,22 @@ def validate(
         cap.contract_major != MAJOR
         or cap.launch != data.launch
         or cap.instance != data.instance
-        or "extension" not in types
-        or types != configured
+        or not types
+        or types != configured.keys()
         or types != set(cap.features)
         or len(types) != len(cap.features)
         or len(types) != len(cap.workers)
     ):
         raise ValueError("Incompatible provider version, identity or worker types")
     for worker in cap.workers:
-        gpu = worker.worker_type == "extension-gpu"
+        spec = configured[worker.worker_type]
         if (
             worker.cpu_slots != 1
-            or not 0 < worker.memory_mib <= limit
-            or worker.gpu_slots != int(gpu)
-            or bool(worker.vram_mib) != gpu
+            or worker.memory_mib != spec.memory_mib
+            or worker.gpu_slots != int(spec.gpu)
+            or worker.vram_mib != spec.vram_mib
         ):
             raise ValueError("Incompatible provider worker resources")
-    return Session(data.launch, data.instance, data.submission_token, Grant(tuple(cap.features)))
+    return Session(
+        data.launch, data.instance, data.submission_token, Grant(tuple(cap.features), identity)
+    )

@@ -172,7 +172,32 @@ test("a failed GPU can be released without disabling other types", async () => {
     gpu_pid: 0,
     provider_enabled: true,
     provider_ready: true,
-    features: ["diagnostic", "extension", "extension-gpu"],
+    worker_catalog: {
+      types: [
+        {
+          ...health.worker_catalog.types[0],
+          recovery: { reason: "Worker lost", retry_after_seconds: 0 },
+        },
+        {
+          ...health.worker_catalog.types[1],
+          available: false,
+          recovery: {
+            reason: "Recovery attempt failed",
+            retry_after_seconds: 54,
+          },
+        },
+        {
+          ...health.worker_catalog.types[2],
+          available: true,
+          label: "Compute node",
+          recovery: null,
+          requirements: {
+            ...health.worker_catalog.types[1].requirements,
+            worker_type: "example-device",
+          },
+        },
+      ],
+    },
     worker_recovery: [
       {
         worker_type: "gpu",
@@ -199,9 +224,10 @@ test("a failed GPU can be released without disabling other types", async () => {
     view.querySelector<HTMLOptionElement>('option[value="gpu"]')!.disabled,
   ).toBe(true);
   expect(
-    view.querySelector<HTMLOptionElement>('option[value="extension-gpu"]')!
+    view.querySelector<HTMLOptionElement>('option[value="example-device"]')!
       .disabled,
   ).toBe(false);
+  expect(view.textContent).toContain("Compute node");
   await act(async () => button("Release GPU").click());
   expect(invoke).toHaveBeenCalledWith(
     "operate",

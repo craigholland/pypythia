@@ -211,7 +211,9 @@ class Store:
     def ready(self): return True
     def lookup(self, key): return None
     def commit(self, candidate): return candidate
+from backend.domain.capacity import WorkerType
 class Workers:
+    registry = {'cpu': WorkerType('cpu','CPU',256)}
     def capacity(self): return 'online'
     def compute(self, task): return Receipt(1, 2, 3)
 engine = Engine('a'*64, Store(), Workers())

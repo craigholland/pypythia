@@ -10,6 +10,7 @@ from pathlib import Path
 import grpc
 import psutil
 import pytest
+from provider_settings import declaration
 from test_live import cleanup, cli, wait_until
 from test_live_storage import DB, manage
 from test_live_workers import configure
@@ -58,7 +59,7 @@ def test_round_trip(tmp_path, monkeypatch):
         with channel(port) as conn, pytest.raises(grpc.RpcError) as denied:
             api.ProviderGatewayStub(conn).SubmitDiagnostic(
                 pb.ProviderSubmission(
-                    submission_id=key, dataset=dataset, worker_type="extension", input_ref=b"a"
+                    submission_id=key, dataset=dataset, worker_type="quartz", input_ref=b"a"
                 ),
                 timeout=4,
                 metadata=metadata() + (("x-pythia-launch", disabled["launch"]),),
@@ -73,15 +74,15 @@ def test_round_trip(tmp_path, monkeypatch):
         manage("upgrade")
 
         _, _, proof = configure(runtime, tmp_path, monkeypatch)
-        root = Path(os.environ["PYPYTHIA_PROVIDER_ROOT"])
+        root = tmp_path / "provider"
         status = cli("start")
         assert status["provider_ready"] and cli("diagnose", "legacy") == original
-        plan = dict(key=key, dataset=dataset, worker="extension", ref="00ff0a")
+        plan = dict(key=key, dataset=dataset, worker="quartz", ref="00ff0a")
         trace = proof.with_suffix(".dispatch")
         for changes, code in [
             (dict(worker="cpu"), "PERMISSION_DENIED"),
             (dict(worker=sys.executable), "INVALID_ARGUMENT"),
-            (dict(worker="extension-gpu"), "PERMISSION_DENIED"),
+            (dict(worker="prism"), "PERMISSION_DENIED"),
             (dict(ref=""), "INVALID_ARGUMENT"),
             (dict(ref="aa" * 257), "INVALID_ARGUMENT"),
             (dict(dataset="0" * 64), "INVALID_ARGUMENT"),
@@ -95,7 +96,7 @@ def test_round_trip(tmp_path, monkeypatch):
         original_row = row(key)
         assert original_row[1:] == (
             dataset,
-            "extension",
+            "quartz",
             bytes.fromhex(plan["ref"]),
             report["pid"],
             receipt["checksum"],
@@ -105,11 +106,11 @@ def test_round_trip(tmp_path, monkeypatch):
             assert request(root, plan | changes) == {"error": "INVALID_ARGUMENT"}
         with channel(port) as conn, pytest.raises(grpc.RpcError) as conflict:
             api.PlatformStub(conn).SubmitDiagnostic(
-                pb.Submission(submission_id=key, dataset=dataset, executor="extension"),
+                pb.Submission(submission_id=key, dataset=dataset, executor="quartz"),
                 metadata=metadata() + (("x-pythia-launch", status["launch"]),),
                 timeout=4,
             )
-        assert conflict.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+        assert conflict.value.code() == grpc.StatusCode.PERMISSION_DENIED
 
         new_version = manage("publish", "--offset", "1")
         manage("activate", new_version)
@@ -125,7 +126,7 @@ def test_round_trip(tmp_path, monkeypatch):
         assert Path(provider.cwd()) == root and current["backend_pid"] in [
             p.pid for p in provider.parents()
         ]
-        named = cli("diagnose", "before-loss", "extension")
+        named = cli("diagnose", "before-loss", "quartz")
         before_loss = trace.read_bytes()
         (root / "incompatible").touch()
         provider.kill()
@@ -142,6 +143,77 @@ def test_round_trip(tmp_path, monkeypatch):
         cleanup(runtime, DB, database)
 
 
+def test_retired_receipts_and_legacy_upgrade(tmp_path, monkeypatch):
+    from backend.adapters.runtime import connection
+
+    runtime, database = tmp_path / "control", tmp_path / "cluster"
+    monkeypatch.setenv("PYPYTHIA_RUNTIME", str(runtime))
+    try:
+        dataset = manage("init", "--postgresql", database, "--datasets", tmp_path / "data")
+        _, _, proof = configure(runtime, tmp_path, monkeypatch)
+        root, path = tmp_path / "provider", runtime / "Config/settings.json"
+        config = json.loads(path.read_text())
+        service = config["provider"]
+        worker = service["workers"][0]
+        status = cli("start")
+        assert status["features"] == ["diagnostic"]
+        assert status["worker_catalog"]["types"][-1]["label"] == "Sample quartz"
+        desktop = cli("diagnose", "retained", "quartz")
+        plan = dict(key=str(uuid.uuid4()), dataset=dataset, worker="quartz", ref="00ff")
+        result = request(root, plan)
+        assert result["checksum"] == 2147450899
+        saved = row(plan["key"])
+        trace = proof.with_suffix(".dispatch")
+        before = trace.read_bytes()
+        with connection() as db:
+            assert db.execute(
+                "SELECT caller_scope, provider_id FROM diagnostics WHERE submission_id=%s",
+                (plan["key"],),
+            ).fetchone() == ("provider", "sample-lab")
+        cli("stop")
+        (root / "renamed").touch()
+        worker["worker_type"] = worker["command"][-1] = "basalt"
+        path.write_text(json.dumps(config))
+        assert cli("start")["provider_ready"]
+        assert request(root, plan) == result and row(plan["key"]) == saved
+        assert cli("diagnose", "retained", "quartz") == cli("receipt", "retained") == desktop
+        assert request(root, plan | dict(key=desktop["submission_id"])) == {
+            "error": "PERMISSION_DENIED"
+        }
+        assert request(root, plan | dict(key=str(uuid.uuid4()))) == {"error": "PERMISSION_DENIED"}
+        assert request(root, plan | dict(worker="basalt")) == {"error": "INVALID_ARGUMENT"}
+        assert request(root, plan | dict(ref="00fe")) == {"error": "INVALID_ARGUMENT"}
+        assert trace.read_bytes() == before
+        cli("stop")
+        service["identity"] = "different-lab"
+        path.write_text(json.dumps(config))
+        assert cli("start")["provider_ready"]
+        assert request(root, plan) == {"error": "PERMISSION_DENIED"}
+        cli("stop")
+        with monkeypatch.context() as disabled:
+            disabled.setenv("ENABLE_PYTHIA_CORE", "false")
+            assert not cli("start")["provider_enabled"]
+            assert cli("receipt", "retained") == cli("diagnose", "retained", "quartz") == desktop
+            cli("stop")
+        # Recreate the released layout and prove upgrade never guesses a provider owner.
+        with connection() as db:
+            db.execute("ALTER TABLE diagnostics DROP COLUMN caller_scope, DROP COLUMN provider_id")
+        manage("upgrade")
+        manage("upgrade")
+        service["identity"] = "sample-lab"
+        path.write_text(json.dumps(config))
+        assert cli("start")["provider_ready"]
+        assert request(root, plan) == {"error": "PERMISSION_DENIED"}
+        assert row(plan["key"])[1:] == saved[1:]
+        assert cli("receipt", "retained") == desktop
+        assert trace.read_bytes() == before
+        fresh = request(root, plan | dict(worker="basalt", key=str(uuid.uuid4())))
+        assert fresh["checksum"] == result["checksum"]
+        assert len(trace.read_text().splitlines()) == 3
+    finally:
+        cleanup(runtime, DB, database)
+
+
 @pytest.mark.skipif(os.getenv("PYPYTHIA_TEST_GPU") != "1", reason="optional provider GPU")
 def test_gpu_round_trip(tmp_path, monkeypatch):
     runtime = tmp_path / "control"
@@ -151,7 +223,7 @@ def test_gpu_round_trip(tmp_path, monkeypatch):
     try:
         dataset = manage("init", "--postgresql", database, "--datasets", tmp_path / "data")
         configure(runtime, tmp_path, monkeypatch)
-        root = Path(os.environ["PYPYTHIA_PROVIDER_ROOT"])
+        root = tmp_path / "provider"
         (root / "gpu").touch()
         # Keep the shared CUDA installation immutable. Stage this peer beside its bindings.
         worker = tmp_path / "cuda"
@@ -166,28 +238,58 @@ def test_gpu_round_trip(tmp_path, monkeypatch):
         proof = worker / "proof.json"
         path = runtime / "Config/settings.json"
         settings = json.loads(path.read_text())
-        settings["worker_commands"]["extension-gpu"] = [
-            os.environ["PYPYTHIA_GPU_PYTHON"],
-            "-B",
-            "-E",
-            "-s",
-            str(script),
-            str(proof),
-            "gpu",
-        ]
+        settings["provider"]["workers"].append(
+            declaration(
+                "prism",
+                [
+                    os.environ["PYPYTHIA_GPU_PYTHON"],
+                    "-B",
+                    "-E",
+                    "-s",
+                    str(script),
+                    str(proof),
+                    "prism",
+                ],
+                gpu=True,
+                memory=512,
+            )
+        )
         path.write_text(json.dumps(settings))
         assert cli("start")["provider_ready"]
-        plan = dict(key=str(uuid.uuid4()), dataset=dataset, worker="extension-gpu", ref="12")
+        plan = dict(key=str(uuid.uuid4()), dataset=dataset, worker="prism", ref="12")
         assert request(root, plan) == {"error": "UNAVAILABLE"} and row(plan["key"]) is None
         built_in = cli("gpu-on")["gpu_pid"]
         result = request(root, plan)
         assert result["worker"] == json.loads(proof.read_text())["pid"] != built_in
         assert result["checksum"] == 2147450904
-        assert request(root, plan | dict(worker="extension")) == {"error": "INVALID_ARGUMENT"}
+        assert request(root, plan | dict(worker="quartz")) == {"error": "INVALID_ARGUMENT"}
+        # Each arbitrary type has independent process replacement and dispatch.
+        cpu = cli("diagnose", "first-cpu", "quartz")["worker_pid"]
+        for kind, lost, survivor, other in [
+            ("prism", result["worker"], cpu, "quartz"),
+            ("quartz", cpu, None, "prism"),
+        ]:
+            process = psutil.Process(lost)
+            process.kill()
+            process.wait(5)
+
+            def replacement(kind=kind):
+                response = cli("status")
+                assert response["gpu_pid"] == built_in
+                return cli("diagnose", "new-" + kind, kind)["worker_pid"]
+
+            new_pid = wait_until(replacement)
+            assert new_pid != lost
+            sibling = cli("diagnose", "kept-" + other, other)["worker_pid"]
+            if survivor:
+                assert sibling == survivor
+                replaced_gpu = new_pid
+            else:
+                assert sibling == replaced_gpu
         assert not cli("gpu-off")["gpu_pid"]
         assert request(root, plan) == result
         assert (
-            request(root, plan | dict(worker="extension", key=str(uuid.uuid4())))["checksum"]
+            request(root, plan | dict(worker="quartz", key=str(uuid.uuid4())))["checksum"]
             == 2147450898
         )
     finally:

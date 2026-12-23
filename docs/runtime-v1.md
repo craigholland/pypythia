@@ -8,7 +8,9 @@ An older host omits these messages and can return UNIMPLEMENTED for a new RPC.
 
 ## Discovering workers and recovery
 
-When `worker_catalog` is absent, use the v1 legacy fields. With a catalog, use
+When `worker_catalog` is absent, use legacy recovery fields and built-in
+controls. Legacy provider features alone cannot establish device requirements
+for new submissions. Keep exact saved receipts accessible. With a catalog, use
 `types` as the complete set, including registered but unavailable types. Each
 entry has a unique nonblank `requirements.worker_type`. This key is stable
 across process replacement. Labels may change. An owner enum describes the

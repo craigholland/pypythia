@@ -1,6 +1,5 @@
 """Windows process boundary. Each worker reserves its own pipe."""
 
-import os
 import threading
 import time
 from collections import Counter
@@ -14,16 +13,17 @@ from backend.adapters.provider import Session, bootstrap, negotiate, validate
 from backend.adapters.runtime import event
 from backend.domain.errors import Unavailable
 from backend.workers.channel import Worker
-from backend.workers.launch import Child, registry
+from backend.workers.launch import Child, Registry
 from backend.workers.recovery import Recovery
 
 
 class Pool:
     """One lifecycle writer. Health and dispatch only take the short inventory lock."""
 
-    def __init__(self, enabled: bool, version: str, location: Path, configured: object):
+    def __init__(self, version: str, location: Path, registry: Registry):
         """Register commands and initialize independent replacement budgets without launching workers."""
-        self.commands = registry(enabled, configured)
+        self.types = registry.types
+        self.commands = registry.commands
         self.version = version
         self.location = location
         self.workers: list[Worker] = []
@@ -43,7 +43,7 @@ class Pool:
             for kind in kinds:
                 # Re-enabling a GPU must not bypass its cooldown.
                 if not self.recovery[kind].retry_at:
-                    ready.append(Worker(kind, self.commands[kind], self.version, self.location))
+                    ready.append(self._launch(kind))
         except Exception:
             for worker in ready:
                 worker.close()
@@ -51,6 +51,17 @@ class Pool:
         with self.lock:
             self.targets.update(kinds)
             self.workers.extend(ready)
+
+    def _launch(self, kind: str, cancel: threading.Event | None = None) -> Worker:
+        """Use the same declaration for startup, replacement and cooldown probes."""
+        return Worker(
+            kind,
+            self.commands[kind],
+            self.version,
+            self.location,
+            accepts_input_ref=self.types[kind].accepts_input_ref,
+            cancel=cancel,
+        )
 
     def _detach(self, workers: list[Worker]):
         """Invalidate old snapshots and remove workers while holding the inventory lock."""
@@ -159,9 +170,7 @@ class Pool:
         ):
             return
         cancel = threading.Event()
-        future = self.starters.submit(
-            Worker, kind, self.commands[kind], self.version, self.location, cancel=cancel
-        )
+        future = self.starters.submit(self._launch, kind, cancel)
         self.starting[kind] = future, cancel
 
     def compute(self, executor: str, key: str, input_ref: bytes = b""):
@@ -199,11 +208,11 @@ class Provider:
 
     STABLE_SECONDS = 60
 
-    def __init__(self, dataset: str, commands: dict, memory_mib: int):
+    def __init__(self, dataset: str, registry: Registry):
         """Capture required worker kinds and initialize the independent provider retry budget."""
         self.dataset = dataset
-        self.configured = {"extension", "extension-gpu"}.intersection(commands)
-        self.memory_mib = memory_mib
+        self.launch = registry.provider
+        self.configured = {k: v for k, v in registry.types.items() if v.provider}
         self.child: Child | None = None
         self.session: Session | None = None
         self.reason = "disabled"
@@ -235,25 +244,13 @@ class Provider:
 
     def start(self):
         """Launch an isolated provider and publish its session only after authenticated negotiation."""
-        exe = Path(os.getenv("PYPYTHIA_PROVIDER_PYTHON", ""))
-        root = Path(os.getenv("PYPYTHIA_PROVIDER_ROOT", ""))
-        if (
-            not exe.is_absolute()
-            or not exe.is_file()
-            or exe.suffix.lower() != ".exe"
-            or not root.is_absolute()
-            or not root.is_dir()
-        ):
-            raise ValueError(
-                "Provider required. Set PYPYTHIA_PROVIDER_ROOT and PYPYTHIA_PROVIDER_PYTHON."
-            )
+        if self.launch is None:
+            raise ValueError("Provider required. Configure provider in settings.json")
         data = bootstrap(self.dataset)
         try:
-            self.child = Child(
-                [str(exe), "-B", "-E", "-s", "-m", "pythia_core.provider"], provider_root=root
-            )
+            self.child = Child(self.launch.command, provider_root=self.launch.directory)
             cap = negotiate(self.child.proc.stdin, data)
-            session = validate(data, cap, self.configured, self.memory_mib)
+            session = validate(data, cap, self.configured, self.launch.identity)
             if self.child.proc.poll() is not None:
                 raise ValueError("Provider exited during negotiation")
             self.session = session
