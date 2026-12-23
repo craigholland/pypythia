@@ -55,6 +55,10 @@ impl Runtime {
                 // Never hold the lock across transport. Only the current revision
                 // may publish, even if a user acts before this thread starts.
                 let observe_at = |action, revision| {
+                    #[cfg(debug_assertions)]
+                    if crate::smoke::enabled() {
+                        println!("OBSERVE {action}");
+                    }
                     let result = observe(action);
                     let mut state = shared.lock().unwrap();
                     if state.revision == revision {
@@ -100,6 +104,11 @@ impl Runtime {
     pub fn shutdown(&self) {
         let _ = self.stop.send(());
         self.connection.lock().unwrap().views.clear();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn subscriber_count(&self) -> usize {
+        self.connection.lock().unwrap().views.len()
     }
 
     pub async fn operate(&self, action: &str, label: &str, executor: &str) -> Reply {

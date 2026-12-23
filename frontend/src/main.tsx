@@ -43,7 +43,7 @@ function Diagram({ executor }: { executor: string }) {
 }
 
 export function App({ primary }: { primary: boolean }) {
-  const profile = useProfile();
+  const profile = useProfile(primary);
   // Install the close listener before accepting edits or reporting a smoke mount.
   if (profile.guard === "failed")
     return (

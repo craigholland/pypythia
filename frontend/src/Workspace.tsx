@@ -16,6 +16,7 @@ import {
   type Preferences,
 } from "./profile";
 import { Clock, Settings } from "./Settings";
+import { useDisplays } from "./displays";
 import type { Observation } from "./runtime";
 
 type DialogName =
@@ -71,11 +72,13 @@ function StatusBar({
 
 function TitleBar({
   primary,
+  dirty,
   section,
   navigate,
   open,
 }: {
   primary: boolean;
+  dirty: boolean;
   section: Section;
   navigate: (section: Section) => void;
   open: (name: DialogName) => void;
@@ -114,12 +117,13 @@ function TitleBar({
       {primary && (
         <div className="global">
           <button
-            title="Displays"
-            aria-label="Displays"
+            title={dirty ? "Displays · Unsaved layout" : "Displays"}
+            aria-label={dirty ? "Displays *" : "Displays"}
             onClick={() => open("Displays")}
           >
             <Icon name="Displays" />
             <span>Displays</span>
+            {dirty && <b className="attention">*</b>}
           </button>
           <button
             title="Settings"
@@ -171,7 +175,7 @@ function Panel({
   busy,
   children,
 }: {
-  name: DialogName;
+  name: DialogName | "Save layout changes?";
   close: () => void;
   busy: boolean;
   children: ReactNode;
@@ -214,6 +218,7 @@ export function Workspace({
   children: ReactNode;
 }) {
   const { state, commit, navigate: remember } = profile;
+  const displays = useDisplays(primary);
   const [busy, setBusy] = useState(false);
   const [panel, open] = useState<DialogName | null>(null);
   const [focused, focus] = useState(false);
@@ -233,11 +238,11 @@ export function Workspace({
       )
         return;
       event.preventDefault();
-      if (!event.repeat && !panel) focus((value) => !value);
+      if (!event.repeat && !panel && !profile.prompt) focus((value) => !value);
     }
     view.addEventListener("keydown", keydown);
     return () => view.removeEventListener("keydown", keydown);
-  }, [panel, state]);
+  }, [panel, state, profile.prompt]);
   useLayoutEffect(() => {
     if (focused) {
       exit.current?.focus();
@@ -264,10 +269,17 @@ export function Workspace({
     >
       <TitleBar
         primary={primary}
+        dirty={displays.layout?.dirty ?? false}
         section={active}
         navigate={navigate}
         open={open}
       />
+      {primary && !panel && displays.layout?.windows.some((w) => w.missing) && (
+        <div className="profile-warning attention" role="status">
+          A saved display is unavailable.{" "}
+          <button onClick={() => open("Displays")}>Review placement</button>
+        </div>
+      )}
       {state.warning && !panel && (
         <div className="profile-warning attention" role="alert">
           {state.warning}
@@ -317,6 +329,7 @@ export function Workspace({
           ) : panel === "Settings" || panel === "Displays" ? (
             <Settings
               displays={panel === "Displays"}
+              arrangement={displays}
               profile={state}
               commit={commit}
               busy={busy}
@@ -331,6 +344,39 @@ export function Workspace({
               <Pending />
             </div>
           )}
+        </Panel>
+      )}
+      {profile.prompt && (
+        <Panel
+          name="Save layout changes?"
+          busy={profile.closing}
+          close={() => void profile.decide("check")}
+        >
+          <div className="settings-page">
+            <p>
+              Save the current window arrangement before closing all windows?
+              Discard keeps the previous layout and valid session changes.
+            </p>
+            {state.warning && (
+              <p className="attention" role="alert">
+                {state.warning}
+              </p>
+            )}
+            <fieldset disabled={profile.closing} className="layout-controls">
+              <button
+                className="primary"
+                onClick={() => void profile.decide("save")}
+              >
+                Save
+              </button>
+              <button onClick={() => void profile.decide("discard")}>
+                Discard
+              </button>
+              <button onClick={() => void profile.decide("check")}>
+                Cancel
+              </button>
+            </fieldset>
+          </div>
         </Panel>
       )}
     </div>

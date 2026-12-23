@@ -94,12 +94,18 @@ async function request(change: Edit | { action: "load" }) {
   return parseProfile(await invoke<unknown>("desktop_profile", { change }));
 }
 
-export function useProfile() {
+type Decision = "check" | "save" | "discard";
+export function useProfile(primary: boolean) {
   const [state, set] = useState<Profile>();
   const pending = useRef(Promise.resolve(true));
   const navigationFailure = useRef<string | null>(null);
   const revision = useRef(0);
   const destroying = useRef(false);
+  const paused = useRef<string | null>(null);
+  const [prompt, showPrompt] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const decide = useRef<(decision: Decision) => Promise<void>>(async () => {});
+
   const [guard, setGuard] = useState<"starting" | "ready" | "failed">(
     "starting",
   );
@@ -111,16 +117,23 @@ export function useProfile() {
     function warn(warning: string) {
       set((previous) => ({ ...(previous ?? initial), warning }));
     }
-    const registration = window.onCloseRequested(async (event) => {
-      // Even a retired listener must cancel Tauri's implicit destroy.
-      event.preventDefault();
-      if (!active || draining || destroying.current) return;
+    let asking = false;
+    async function close(decision: Decision) {
+      if (
+        !active ||
+        draining ||
+        destroying.current ||
+        paused.current ||
+        (asking && decision === "check")
+      )
+        return;
       draining = true;
+      setClosing(true);
       try {
         while (active) {
           const tail = pending.current;
           const saved = await tail;
-          if (!active) return;
+          if (!active || paused.current) return;
           if (tail !== pending.current) continue;
           if (
             (!saved || navigationFailure.current !== null) &&
@@ -133,17 +146,82 @@ export function useProfile() {
             return;
           }
           destroying.current = true;
+          if (primary) {
+            const approved = await invoke<unknown>("desktop_close", {
+              decision,
+            });
+            if (typeof approved !== "boolean")
+              throw new Error("Invalid close response.");
+            if (!active) return;
+            if (!approved) {
+              destroying.current = false;
+              asking = true;
+              showPrompt(true);
+              return;
+            }
+          }
           await window.destroy();
           return;
         }
-      } catch {
+      } catch (error) {
         destroying.current = false;
-        if (active) warn("Could not close this window. Try again.");
+        if (active)
+          warn("Could not close this window. Try again. " + String(error));
       } finally {
         draining = false;
+        if (active) setClosing(false);
       }
-    });
-    void registration.then(
+    }
+    decide.current = async (decision) => {
+      if (decision === "check") {
+        asking = false;
+        showPrompt(false);
+      } else await close(decision);
+    };
+    const registrations = [
+      window.onCloseRequested(async (event) => {
+        // Even a retired listener must cancel Tauri's implicit destroy.
+        event.preventDefault();
+        await close("check");
+      }),
+    ];
+    if (!primary) {
+      registrations.push(
+        window.listen<unknown>("layout-prepare", async ({ payload }) => {
+          if (!active || typeof payload !== "string") return;
+          paused.current = payload;
+          const saved = await pending.current;
+          if (!active || paused.current !== payload) return;
+          await invoke("desktop_ready", {
+            token: payload,
+            saved:
+              saved &&
+              navigationFailure.current === null &&
+              !destroying.current,
+          }).catch(console.error);
+        }),
+        window.listen<unknown>("layout-release", ({ payload }) => {
+          if (active && payload === paused.current) paused.current = null;
+        }),
+        window.listen<unknown>("profile-updated", async ({ payload }) => {
+          if (!active || typeof payload !== "boolean") return;
+          const id = revision.current;
+          try {
+            const next = await request({ action: "load" });
+            if (!active || revision.current !== id) return;
+            if (payload) navigationFailure.current = null;
+            set((prev) =>
+              payload || !prev
+                ? next
+                : { ...prev, preferences: next.preferences },
+            );
+          } catch (error) {
+            if (active) warn(String(error));
+          }
+        }),
+      );
+    }
+    void Promise.all(registrations).then(
       () => {
         if (active) setGuard("ready");
       },
@@ -162,17 +240,19 @@ export function useProfile() {
     return () => {
       active = false;
       revision.current++;
-      void registration
-        .then(
-          (unlisten) => unlisten(),
-          () => {},
-        )
-        .catch(console.error);
+      for (const registration of registrations)
+        void registration
+          .then(
+            (unlisten) => unlisten(),
+            () => {},
+          )
+          .catch(console.error);
     };
-  }, []);
+  }, [primary]);
 
   function commit(change: Edit) {
-    if (destroying.current || guard !== "ready") return Promise.resolve(false);
+    if (destroying.current || paused.current || guard !== "ready")
+      return Promise.resolve(false);
     const id = ++revision.current;
     // Serialize writes per window. A slow acknowledgement cannot undo a newer click.
     const result = pending.current.then(async () => {
@@ -204,9 +284,17 @@ export function useProfile() {
   }
 
   function navigate(view: View) {
-    if (destroying.current || guard !== "ready") return;
+    if (destroying.current || paused.current || guard !== "ready") return;
     set((previous) => previous && { ...previous, view });
     void commit({ action: "navigate", view });
   }
-  return { state, commit, navigate, guard };
+  return {
+    state,
+    commit,
+    navigate,
+    guard,
+    prompt,
+    closing,
+    decide: (choice: Decision) => decide.current(choice),
+  };
 }

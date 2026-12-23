@@ -22,7 +22,7 @@
       "capabilities": [
         {
           "identifier": "titlebar",
-          "windows": ["main"],
+          "windows": ["main", "research-*"],
           "permissions": [
             "core:event:allow-listen",
             "core:event:allow-unlisten",
