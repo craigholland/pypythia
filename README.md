@@ -202,7 +202,8 @@ affects in-flight requests, saved results and explicit stops.
 With only `PYPYTHIA_HOME` set, the three roots below are siblings under that
 directory. Each root must be new, outside Git and separate from the others.
 Initialization checks all three before creating them. A flat 0.1.0 home needs
-its original software. Choose a fresh home for this build. There is no migration.
+its original software. Use a fresh home for this build or follow the
+[synthetic 0.3.0 migration rehearsal](docs/migrations.md).
 
 | Default root | Contents |
 | --- | --- |
@@ -283,12 +284,13 @@ The new request `next` runs on B and returns `2147516416`. To switch back, use
 
 ### Existing development databases
 
-The ledger now binds receipts to caller scope and stable provider identity.
-For a previous separate-root runtime, back up the installation, stop the
-backend, leave PostgreSQL running and execute `& $python -m backend.database upgrade`.
-Follow the [upgrade and rollback procedure](docs/providers.md#identity-upgrade-and-rollback)
-before enabling a provider. Old provider receipts remain inaccessible until
-ownership is verified. Directory layouts are unchanged.
+The first move from a disposable 0.3.0 installation uses three separate
+roots and a new application login. Follow the
+[staging, rollback and cutover procedure](docs/migrations.md). Later
+compatible changes use numbered in-place upgrades with the backend stopped.
+Publication and activation require a current, available database. Keep
+[provider receipt ownership](docs/providers.md#identity-upgrade-and-rollback)
+intact across both paths.
 
 ### Backend memory
 

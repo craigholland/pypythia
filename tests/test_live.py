@@ -169,10 +169,10 @@ def test_reconnected_mutations_require_current_launch(live):
 
 
 def lose_reply(home):
-    from backend.adapters.runtime import connection
+    from backend.adapters.maintenance import administrator
 
     label = uuid.uuid4().hex
-    with connection() as db:
+    with administrator() as db:
         with db.transaction():
             # Block only the insert. Kill our own client after the service received its RPC.
             db.execute("LOCK TABLE diagnostics IN SHARE MODE")

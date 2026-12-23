@@ -14,11 +14,12 @@ def supervisor(monkeypatch, tmp_path):
     from backend.adapters import lifecycle as lc
     from backend.adapters.database import credentials, protect
 
-    for folder in ("State", "Logs", "Credentials"):
+    for folder in ("State", "Logs", "Credentials", "Config"):
         (tmp_path / "Runtime" / folder).mkdir(parents=True)
 
     protect(tmp_path / "Runtime" / "Credentials")
     credentials()
+    lc.write("settings.json", {"phase": "active", "database": "research_v2"})
     now = 0.0
     launches = []
 

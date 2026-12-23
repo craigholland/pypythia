@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from backend.adapters import loopback, paths
 from backend.adapters.journal import Journal, Writer, observed
 from backend.adapters.native import take_lock
-from backend.adapters.runtime import HERE, event, read, write
+from backend.adapters.runtime import HERE, event, read, require_active, write
 from backend.domain.history import Transition
 
 ACTIVE = ("starting", "running", "recovering")
@@ -148,6 +148,7 @@ def supervise(explicit, expected_launch=None):
     lock = take_lock("supervisor")
     if not lock:
         return
+    require_active(read("settings.json"))
     previous = state()
     if expected_launch is not None and previous.get("launch", "") != expected_launch:
         return  # Delayed start command from before a subsequent operator stop.
@@ -350,6 +351,7 @@ def control(cmd):
         if cmd == "open" and status == "stopped":
             return
         if status in ("stopped", "new"):
+            require_active(read("settings.json"))
             with paths.log("backend.log").open("a") as log:
                 sp.Popen(
                     [

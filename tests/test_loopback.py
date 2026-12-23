@@ -21,6 +21,7 @@ def deadline(monkeypatch, tmp_path):
     monkeypatch.setenv("PYPYTHIA_RUNTIME", str(tmp_path / "control"))
     Storage.new(None, None).initialize(protect)
     credentials()
+    lifecycle.write("settings.json", {"phase": "active", "database": "research_v2"})
     return selected().not_valid_after_utc - timedelta(days=2)
 
 

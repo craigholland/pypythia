@@ -1,13 +1,14 @@
 """Create a disposable loopback-only data cluster. Never adopt an existing cluster."""
 
-import argparse
 import os
 import secrets
 import socket
 import subprocess
 from pathlib import Path
 
+from backend.adapters import schema
 from backend.adapters.loopback import tls_identity
+from backend.adapters.maintenance import administrator
 from backend.adapters.paths import Storage, credential, log
 from backend.adapters.runtime import read, write
 from backend.market_data import fixture
@@ -73,7 +74,7 @@ def pgctl(action):
     print(f"pg_ctl {action} completed. See pgctl.log and postgres.log.")
 
 
-def provision(storage: Storage):
+def provision(storage: Storage, source: dict | None = None):
     """Initialize fresh protected roots, bootstrap PostgreSQL and select the first fixture."""
     directory = Path(os.environ["PYPYTHIA_PGBIN"]).resolve(strict=True)
     storage.initialize(protect)
@@ -86,13 +87,17 @@ def provision(storage: Storage):
     write(
         "settings.json",
         {
+            "workers": 1,
+            "runtime_id": cluster_id,
+            **(source or {}),
+            "database": schema.DATABASE,
+            "phase": "building",
             "bin": str(directory),
             "roots": storage.settings(),
             "cluster_id": cluster_id,
             "port": api,
             "pgport": db,
             "extport": ext,
-            "workers": 1,
         },
     )
     subprocess.run(
@@ -116,15 +121,19 @@ def provision(storage: Storage):
         f.write(
             f"\nlisten_addresses='127.0.0.1'\nport={db}\nshared_buffers='32MB'\nmax_connections=15\nfsync=on\nsynchronous_commit=on\n"
         )
-    version = fixture.publish(storage.datasets)
-    activate(storage, version)
     pgctl("start")
     try:
         setup_database(db)
+        if source is None:
+            version = fixture.publish(storage.datasets)
+            activate(storage, version)
+            with administrator() as conn:
+                conn.execute("ALTER ROLE pythia_app LOGIN")
+            write("settings.json", read("settings.json") | {"phase": "active"})
+            print(version)
     except BaseException:
         pgctl("stop")
         raise
-    print(version)
 
 
 def setup_database(db: int):
@@ -140,72 +149,16 @@ def setup_database(db: int):
         autocommit=True,
     ) as conn:
         conn.execute(
-            psycopg.sql.SQL("CREATE ROLE pythia LOGIN PASSWORD {}").format(
+            psycopg.sql.SQL("CREATE ROLE pythia_app NOLOGIN PASSWORD {}").format(
                 psycopg.sql.Literal(credential("db.password").read_text())
             )
         )
-        conn.execute("CREATE DATABASE research OWNER pythia")
-    from backend.adapters.runtime import connection
-
-    with connection() as conn:
-        conn.execute(Path(__file__).with_name("schema.sql").read_text())
-        print(conn.execute("SELECT version()").fetchone())
+        conn.execute("CREATE DATABASE research_v2")
+    with administrator() as conn:
+        schema.install(conn)
 
 
 def activate(storage: Storage, version: str):
     """Verify immutable content before saving the version for the next backend launch."""
     fixture.resolve(storage.datasets, version)
     write("active.json", {"version": version})
-
-
-def upgrade():
-    """Preserve existing client receipts when upgrading the diagnostic ledger."""
-    from backend.adapters.runtime import connection
-
-    # Older gateways required a nonempty reference and desktop calls had none.
-    # Never assign an old provider row to a newly installed operator identity.
-    with connection() as db, db.transaction():
-        db.execute(
-            "ALTER TABLE diagnostics ADD COLUMN IF NOT EXISTS input_ref bytea NOT NULL DEFAULT '', "
-            "ADD COLUMN IF NOT EXISTS caller_scope text, ADD COLUMN IF NOT EXISTS provider_id text"
-        )
-        db.execute(
-            "UPDATE diagnostics SET caller_scope = CASE WHEN octet_length(input_ref)=0 "
-            "THEN 'desktop' ELSE 'unverified' END WHERE caller_scope IS NULL"
-        )
-        db.execute("ALTER TABLE diagnostics ALTER COLUMN caller_scope SET NOT NULL")
-
-
-def main():
-    """Apply numerical limits before executing the requested storage maintenance command."""
-    from backend.adapters.runtime import limit_threads
-
-    limit_threads()
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="action", required=True)
-    init = commands.add_parser("init")
-    init.add_argument("--postgresql", type=Path)
-    init.add_argument("--datasets", type=Path)
-    commands.add_parser("start")
-    commands.add_parser("stop")
-    commands.add_parser("upgrade")
-    commands.add_parser("publish").add_argument("--offset", type=int, required=True)
-    commands.add_parser("activate").add_argument("version")
-    args = parser.parse_args()
-    try:
-        if args.action == "init":
-            provision(Storage.new(args.postgresql, args.datasets))
-        elif args.action in {"start", "stop"}:
-            pgctl(args.action)
-        elif args.action == "upgrade":
-            upgrade()
-            print("Diagnostic ledger is up to date.")
-        else:
-            storage = Storage.configured(read("settings.json"))
-            if args.action == "publish":
-                print(fixture.publish(storage.datasets, args.offset))
-            else:
-                activate(storage, args.version)
-                print("Selected for the next backend start.")
-    except (OSError, ValueError, KeyError) as exc:
-        parser.error(str(exc))
