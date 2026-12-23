@@ -88,10 +88,14 @@ fn state(dir: &Path) -> Result<Value> {
             } else {
                 "Supervisor missing. Use reset to confirm both processes are gone, then start."
             };
-            return Ok(json!({"state":"stale","reason":reason}));
+            return Ok(json!({"state":"stale","reason":reason,
+                "history_incomplete":info["history_incomplete"] == true}));
         }
         if info["state"] == "running" && !owned(dir, "backend.lock")? {
-            return Ok(json!({"state":"recovering","reason":"Waiting for the supervisor."}));
+            return Ok(
+                json!({"state":"recovering","reason":"Waiting for the supervisor.",
+                "history_incomplete":info["history_incomplete"] == true}),
+            );
         }
     }
     Ok(info)

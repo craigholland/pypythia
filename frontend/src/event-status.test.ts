@@ -74,3 +74,8 @@ test("absent support, current availability and historical gaps are distinct", ()
       event_feed: undefined,
     });
 });
+
+test("running status never exposes a stale supervisor confirmation", () => {
+  const current = { ...health, state: "running", transition };
+  expect(parseRuntimeSnapshot(current)).not.toHaveProperty("transition");
+});

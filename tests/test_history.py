@@ -115,3 +115,38 @@ def test_invalid_persisted_context_never_reaches_a_client(reader, journal, assig
         reader.read(1, None)
     assert reader.status() == FeedStatus(False, True)
     assert not journal.warning.exists()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "UPDATE history SET high=2",
+        "UPDATE history SET high=4",
+        "DELETE FROM events WHERE sequence=3",
+        "DELETE FROM events WHERE sequence=2",
+        "DELETE FROM events WHERE sequence=1",
+        "UPDATE history SET expired_through=2",
+    ],
+)
+def test_damaged_bounds_or_missing_rows_withhold_the_cursor(reader, journal, damage):
+    batch = tuple(replace(LOSS, event_id=f"{i:032x}") for i in range(3))
+    assert journal.persist(batch, NOW)
+    with closing(sqlite3.connect(journal.path)) as db, db:
+        db.execute(damage)
+    for limit in (1, 2, 256):
+        with pytest.raises(HistoryUnavailable):
+            reader.read(limit, None)
+        assert reader.status() == FeedStatus(False, True)
+
+
+def test_legitimately_expired_tail_does_not_invent_progress(reader, journal):
+    newer = replace(LOSS, event_id="2" * 32, occurred_at_unix_ms=NOW + 1)
+    assert journal.persist((newer, LOSS), NOW + 1)
+    assert journal.persist((), NOW + 1 + RETENTION_MS, expire=True)
+    page = reader.read(1, None)
+    assert page.gap == "expired" and page.events == ((1, newer),) and not page.has_more
+    empty = reader.read(1, page.next)
+    assert empty.next == page.next and empty.gap == "expired" and not empty.events
+    third = replace(newer, event_id="3" * 32)
+    assert journal.persist((third,), NOW + 1 + RETENTION_MS)
+    assert reader.read(1, page.next).events == ((3, third),)

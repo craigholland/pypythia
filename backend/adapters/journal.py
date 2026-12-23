@@ -27,30 +27,39 @@ class Position:
     generation: str
     sequence: int
     gap: Literal["", "expired", "replaced"] = ""
+    expired_through: int = 0
 
     @classmethod
     def resume(cls, db: sqlite3.Connection, generation: str | None, sequence: int) -> Position:
         """Check replacement before comparing numbers belonging to different generations."""
-        current, high, floor, expired = db.execute(
-            "SELECT generation,high,floor,expired_through FROM history"
+        # Separate indexed endpoint probes avoid scanning the retained history.
+        current, high, floor, expired, first, last, retained_expiry = db.execute(
+            """SELECT generation,high,floor,expired_through,
+                      (SELECT MIN(sequence) FROM events),
+                      (SELECT MAX(sequence) FROM events),
+                      EXISTS(SELECT 1 FROM events WHERE sequence=history.expired_through)
+               FROM history WHERE singleton=1"""
         ).fetchone()
         if not (
             re.fullmatch("[0-9a-f]{32}", current)
             and all(type(n) is int for n in (high, floor, expired))
             and 0 <= floor <= expired <= high
+            and not retained_expiry
+            and (first == floor + 1 if first is not None else floor == high)
+            and max(last or 0, expired) == high
         ):
             raise sqlite3.DatabaseError("Invalid history bounds")
         if generation is None:
-            return cls(current, floor, "expired" if expired > floor else "")
+            return cls(current, floor, "expired" if expired > floor else "", expired)
         if generation != current:
-            return cls(current, floor, "replaced")
+            return cls(current, floor, "replaced", expired)
         if sequence < 0 or sequence > high:
             raise CursorAhead("Cursor outside journal range")
         if sequence < expired:
             # Concurrent producers can commit in a different order from observation.
             # Warn about holes without skipping retained entries before the last hole.
-            return cls(current, max(sequence, floor), "expired")
-        return cls(current, sequence)
+            return cls(current, max(sequence, floor), "expired", expired)
+        return cls(current, sequence, expired_through=expired)
 
 
 class Journal:

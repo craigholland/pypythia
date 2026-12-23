@@ -164,12 +164,19 @@ def test_unconfirmed_and_unsupported_states(live):
             write("state.json", dict(state="running", launch="b" * 32))
             return pb.RuntimeEventPage(next=pb.RuntimeCursor(generation="c" * 32))
 
+    warning = live / "State/history-incomplete"
+    saved = warning.with_suffix(".saved")
+    if warning.exists():
+        warning.replace(saved)
     try:
-        write("state.json", previous | dict(state="running", launch=launch))
+        write(
+            "state.json", previous | dict(state="running", launch=launch, history_incomplete=True)
+        )
 
         def assert_unconfirmed(state):
             snapshot = cli("status")
             assert snapshot["state"] == state and "transition" not in snapshot
+            assert snapshot["history_incomplete"] and not warning.exists()
             assert rejected()
 
         assert_unconfirmed("stale")
@@ -192,4 +199,6 @@ def test_unconfirmed_and_unsupported_states(live):
                 finally:
                     server.stop(0).wait()
     finally:
+        if saved.exists():
+            saved.replace(warning)
         write("state.json", previous)

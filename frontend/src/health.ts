@@ -190,6 +190,8 @@ export function parseSnapshot(value: unknown): Snapshot {
         (record(feed) && feed.history_incomplete === true) ||
         undefined,
     };
+    // Ignore any stale offline identity on a live health response.
+    if ("transition" in status) delete status.transition;
     if (!("resources" in value)) return status;
     const r = value.resources;
     return {

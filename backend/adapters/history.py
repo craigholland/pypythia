@@ -59,6 +59,12 @@ class Reader:
                        FROM events WHERE sequence > ? ORDER BY sequence LIMIT ?""",
                     (start.sequence, limit + 1),
                 ).fetchall()
+                # Include lookahead. Only the retention range can explain a hole.
+                previous = start.sequence
+                for sequence, *_ in rows:
+                    if sequence <= previous or sequence > max(previous, start.expired_through) + 1:
+                        raise sqlite3.DatabaseError("Inconsistent journal sequence")
+                    previous = sequence
             events = tuple(_event(row) for row in rows[:limit])
         except CursorAhead:
             raise
