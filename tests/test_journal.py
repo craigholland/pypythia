@@ -1,0 +1,144 @@
+"""Storage guarantees for simultaneous supervisor and backend transitions."""
+
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+
+import pytest
+
+from backend.adapters.journal import RETENTION_MS, Journal, Transition, Writer
+
+NOW = 1_800_000_000_000
+LOSS = Transition("1" * 32, NOW, "a" * 32, "worker_lost", "arbitrary.batch")
+
+
+@pytest.fixture
+def journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYPYTHIA_RUNTIME", str(tmp_path))
+    (tmp_path / "State").mkdir()
+    return Journal()
+
+
+def snapshot(journal):
+    with closing(sqlite3.connect(journal.path)) as db:
+        return (
+            db.execute("SELECT generation,high,floor FROM history").fetchone(),
+            db.execute("SELECT sequence,event_id FROM events ORDER BY sequence").fetchall(),
+        )
+
+
+def test_concurrent_writers_and_replay(journal):
+    other = replace(LOSS, event_id="2" * 32)
+    assert journal.persist((), NOW)
+
+    def write(index):
+        writer = Journal()
+        batch = (LOSS, other) if index % 2 else (other, LOSS)
+        for _ in range(5):
+            if writer.persist(batch, NOW):
+                return True
+        return False
+
+    with ThreadPoolExecutor(2) as pool:
+        assert all(pool.map(write, range(10)))
+    (generation, high, floor), rows = snapshot(journal)
+    assert len(generation) == 32 and high == 2 and floor == 0
+    assert [n for n, _ in rows] == [1, 2] and {key for _, key in rows} == {
+        LOSS.event_id,
+        other.event_id,
+    }
+    assert not journal.persist((replace(LOSS, worker_type="changed"),), NOW)
+    assert snapshot(journal) == ((generation, high, floor), rows) and journal.warning.exists()
+
+
+def test_idle_retention_and_reopened_sequence(journal):
+    first = replace(LOSS, occurred_at_unix_ms=NOW - RETENTION_MS)
+    second = replace(first, event_id="2" * 32, occurred_at_unix_ms=first.occurred_at_unix_ms + 1)
+    assert journal.persist((first, second), NOW, expire=True)
+    (generation, high, floor), rows = snapshot(journal)
+    assert high == 2 and floor == 0 and len(rows) == 2
+    assert journal.persist((), NOW + 1, expire=True)
+    assert snapshot(journal) == ((generation, 2, 1), [(2, second.event_id)])
+    assert journal.persist((), NOW + 2, expire=True)
+    assert snapshot(journal) == ((generation, 2, 2), [])
+    third = replace(LOSS, event_id="3" * 32)
+    assert Journal().persist((first, third), NOW + 2)
+    assert snapshot(journal) == ((generation, 3, 2), [(3, third.event_id)])
+
+
+def test_contention_raises_independent_warning_and_resumes(journal):
+    assert journal.persist((), NOW)
+    with closing(sqlite3.connect(journal.path)) as busy:
+        busy.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        assert not journal.persist((LOSS,), NOW)
+        assert time.monotonic() - start < 1
+        assert journal.warning.exists()
+    assert journal.persist((LOSS,), NOW)
+    assert snapshot(journal)[1] == [(1, LOSS.event_id)] and journal.warning.exists()
+
+
+def test_timer_expires_history_without_new_events(journal):
+    past = replace(LOSS, occurred_at_unix_ms=NOW - RETENTION_MS)
+    assert journal.persist((past,), NOW)
+    now = [NOW]
+    with closing(Writer(journal, clock=lambda: now[0], interval=0.02)):
+        now[0] += 1
+        deadline = time.monotonic() + 3
+        while snapshot(journal)[1] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not snapshot(journal)[1]
+
+
+def test_stalled_storage_never_blocks_submission_or_stop(journal, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    persist = journal.persist
+
+    def stall(*args, **kwargs):
+        entered.set()
+        release.wait(5)
+        return persist(*args, **kwargs)
+
+    monkeypatch.setattr(journal, "persist", stall)
+    writer = Writer(journal, clock=lambda: NOW)
+    try:
+        assert entered.wait(2)
+        start = time.monotonic()
+        for _ in range(300):
+            writer.publish(LOSS)
+        assert writer.incomplete.is_set()
+        writer.close()
+        assert time.monotonic() - start < 1
+    finally:
+        release.set()
+        writer.thread.join(3)
+    assert not writer.thread.is_alive() and journal.warning.exists()
+    assert snapshot(journal)[1] == [(1, LOSS.event_id)]
+
+
+def test_damaged_database_is_retained(journal):
+    damaged = b"invalid SQLite header" * 64
+    journal.path.write_bytes(damaged)
+    assert not journal.persist((LOSS,), NOW)
+    assert journal.warning.exists() and journal.path.read_bytes() == damaged
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"worker_type": "../private/path"},
+        {"worker_type": "bad argument"},
+        {"worker_type": "x" * 129},
+        {"kind": "stack trace"},
+        {"kind": "provider_ready"},
+        {"launch": "secret"},
+        {"event_id": "raw text"},
+        {"occurred_at_unix_ms": True},
+    ],
+)
+def test_reject_unsafe_details(fields):
+    with pytest.raises(ValueError):
+        replace(LOSS, **fields)
