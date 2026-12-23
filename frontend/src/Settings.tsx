@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { version } from "../package.json";
 import { Icon } from "./Icon";
+import { MonitorMap } from "./MonitorMap";
+import type { DisplaysState } from "./displays";
 import type { Edit, Preferences, Profile } from "./profile";
 
 const pages = [
@@ -107,9 +109,11 @@ function DateSettings({
 
 function Displays({
   profile,
+  arrangement,
   change,
 }: {
   profile: Profile;
+  arrangement: DisplaysState;
   change: (edit: Edit, message: string) => void;
 }) {
   const [confirming, confirm] = useState(false);
@@ -123,6 +127,7 @@ function Displays({
           <p>Saved section · {profile.saved}</p>
         </div>
       </div>
+      <MonitorMap state={arrangement} />
       <p>
         Navigation is remembered automatically. Save Layout replaces your saved
         starting point. Restoring it clears subsequent navigation and chart
@@ -174,6 +179,7 @@ function Displays({
 
 export function Settings({
   displays,
+  arrangement,
   profile,
   commit,
   close,
@@ -182,6 +188,7 @@ export function Settings({
   children,
 }: {
   displays: boolean;
+  arrangement: DisplaysState;
   profile: Profile;
   commit: (edit: Edit) => Promise<boolean>;
   close: () => void;
@@ -252,7 +259,13 @@ export function Settings({
           </>
         );
       case "Displays":
-        return <Displays profile={profile} change={change} />;
+        return (
+          <Displays
+            arrangement={arrangement}
+            profile={profile}
+            change={change}
+          />
+        );
       case "Date & Time":
         return (
           <DateSettings
@@ -302,7 +315,7 @@ export function Settings({
           ))}
         </aside>
       )}
-      <fieldset disabled={busy} className="settings-page">
+      <fieldset disabled={busy || arrangement.busy} className="settings-page">
         {!displays && <h2>{page}</h2>}
         {content()}
       </fieldset>

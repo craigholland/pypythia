@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod desktop;
 mod profile;
 mod runtime;
-use profile::{Edit, Placement, Snapshot, Store};
+#[cfg(debug_assertions)]
+mod smoke;
+use profile::Store;
 use runtime::Runtime;
 use serde_json::Value;
 use std::{env, path::PathBuf};
@@ -23,34 +26,6 @@ fn profile_directory(app: &tauri::App) -> Option<PathBuf> {
         env::var_os("PYPYTHIA_HOME").map(|p| PathBuf::from(p).join("Runtime")),
     ];
     profile::separate_directory(base.join("Profile"), roots.into_iter().flatten())
-}
-
-#[tauri::command]
-fn desktop_profile(
-    window: WebviewWindow,
-    store: State<'_, Store>,
-    change: Edit,
-) -> Result<Snapshot, &'static str> {
-    let placement = if matches!(change, Edit::Save { .. }) {
-        let failure = "Could not read the window position. Try saving again.";
-        let monitor = window
-            .current_monitor()
-            .map_err(|_| failure)?
-            .ok_or(failure)?;
-        let position = window.outer_position().map_err(|_| failure)?;
-        let size = window.outer_size().map_err(|_| failure)?;
-        Some(Placement {
-            monitor: monitor.name().cloned().ok_or(failure)?,
-            x: position.x,
-            y: position.y,
-            width: size.width,
-            height: size.height,
-            maximized: window.is_maximized().map_err(|_| failure)?,
-        })
-    } else {
-        None
-    };
-    store.apply(window.label(), change, placement)
 }
 
 #[tauri::command]
@@ -96,6 +71,14 @@ fn decimal_fields(receipt: &mut Value) -> Result<(), String> {
 #[tauri::command]
 fn mounted(window: tauri::WebviewWindow, snapshot: Value) -> Result<(), String> {
     if smoke() {
+        #[cfg(debug_assertions)]
+        if smoke::enabled() {
+            println!(
+                "MOUNT {}",
+                serde_json::json!({"label":window.label(),"state":snapshot["state"]})
+            );
+            return Ok(());
+        }
         println!("WEBVIEW {snapshot}");
         window.close().map_err(|e| e.to_string())?;
     }
@@ -105,20 +88,60 @@ fn mounted(window: tauri::WebviewWindow, snapshot: Value) -> Result<(), String> 
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            app.manage(Store::open(profile_directory(app)));
+            #[cfg(debug_assertions)]
+            if smoke::enabled() {
+                let home =
+                    PathBuf::from(env::var_os("PYPYTHIA_HOME").ok_or("Missing isolated home")?);
+                if !home.is_absolute()
+                    || env::var_os("PYPYTHIA_RUNTIME").is_some()
+                    || profile_directory(app) != Some(home.join("webview/Profile"))
+                {
+                    return Err("Expected a disposable home with an isolated webview folder".into());
+                }
+            }
             app.manage(Runtime::start()?);
-            if !smoke() {
-                app.get_webview_window("main").unwrap().show()?;
+            desktop::Desktop::start(app.handle(), Store::open(profile_directory(app)))
+                .map_err(|e| e.to_string())?;
+            #[cfg(debug_assertions)]
+            if smoke::enabled() {
+                smoke::start(app.handle().clone());
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::Destroyed) {
+            use tauri::WindowEvent::*;
+            if matches!(
+                event,
+                Moved(_) | Resized(_) | ScaleFactorChanged { .. } | Focused(true) | Destroyed
+            ) {
+                desktop::changed(window.app_handle());
+            }
+            if matches!(event, Destroyed) {
                 window.state::<Runtime>().detach(window.label(), None);
+                #[cfg(debug_assertions)]
+                if smoke::enabled() {
+                    println!("CLOSED");
+                }
+                if window.label() == "main" {
+                    // Also handle an early close before the primary WebView mounted.
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        for w in app
+                            .webview_windows()
+                            .into_values()
+                            .filter(|w| w.label() != "main")
+                        {
+                            let _ = w.destroy();
+                        }
+                    });
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
-            desktop_profile,
+            desktop::desktop_profile,
+            desktop::desktop_layout,
+            desktop::desktop_close,
+            desktop::desktop_ready,
             subscribe,
             unsubscribe,
             operate,

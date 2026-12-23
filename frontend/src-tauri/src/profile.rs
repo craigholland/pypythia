@@ -1,5 +1,6 @@
 //! Desktop-owned state. Only explicit layout actions can change the saved structure.
 mod disk;
+pub mod layout;
 #[cfg(test)]
 mod tests;
 
@@ -9,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use disk::{separate_directory, Store};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-enum Section {
+pub enum Section {
     #[default]
     Overview,
     Markets,
@@ -24,7 +25,7 @@ enum Section {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct View {
-    section: Section,
+    pub section: Section,
     // A selected chart is view state, never a research object or a structural edit.
     timeframe: Option<Timeframe>,
 }
@@ -65,7 +66,7 @@ enum Panels {
     ResearchV1,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Placement {
     pub monitor: String,
     pub x: i32,
@@ -73,22 +74,30 @@ pub struct Placement {
     pub width: u32,
     pub height: u32,
     pub maximized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<layout::Reference>,
 }
 
 impl Placement {
     fn valid(&self) -> bool {
-        !self.monitor.trim().is_empty() && self.width > 0 && self.height > 0
+        !self.monitor.trim().is_empty()
+            && self.width > 0
+            && self.height > 0
+            && self
+                .reference
+                .as_ref()
+                .is_none_or(|r| r.scale.is_finite() && r.scale > 0.)
     }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-struct Window {
-    id: String,
-    primary: bool,
+pub struct Window {
+    pub id: String,
+    pub primary: bool,
     mode: Mode,
-    placement: Placement,
+    pub placement: Placement,
     panels: Panels,
-    section: Section,
+    pub section: Section,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -114,6 +123,7 @@ impl Default for Layout {
                     width: 1280,
                     height: 800,
                     maximized: false,
+                    reference: None,
                 },
                 panels: Panels::ResearchV1,
                 section: Section::Overview,
@@ -163,8 +173,8 @@ pub enum Edit {
 
 #[derive(Serialize)]
 pub struct Snapshot {
-    view: View,
-    saved: Section,
+    pub view: View,
+    pub saved: Section,
     preferences: Preferences,
     warning: Option<&'static str>,
 }
@@ -211,7 +221,7 @@ impl Profile {
         &mut self,
         label: &str,
         edit: Edit,
-        placement: Option<Placement>,
+        capture: Option<Vec<(Window, View)>>,
         new_id: impl FnOnce() -> String,
     ) -> Result<(), &'static str> {
         if !self.window(label)?.primary && !matches!(edit, Edit::Navigate { .. } | Edit::Load {}) {
@@ -224,18 +234,25 @@ impl Profile {
                 self.session.windows.insert(label.into(), view);
             }
             Edit::Save { view } => {
-                let bounds = placement
-                    .filter(Placement::valid)
-                    .ok_or("Could not read the window position. Try saving again.")?;
-                self.session.windows.insert(label.into(), view);
-                for window in &mut self.layout.windows {
-                    if window.id == label {
-                        window.placement = bounds.clone();
+                let captured = capture.ok_or("Could not read the current layout.")?;
+                let mut views = BTreeMap::new();
+                let mut windows = Vec::new();
+                for (mut window, current) in captured {
+                    let current = if window.primary { view } else { current };
+                    if !window.placement.valid()
+                        || window.primary != (window.id == "main")
+                        || views.insert(window.id.clone(), current).is_some()
+                    {
+                        return Err("Invalid desktop layout.");
                     }
-                    if let Some(current) = self.session.windows.get(&window.id) {
-                        window.section = current.section;
-                    }
+                    window.section = current.section;
+                    windows.push(window);
                 }
+                if !views.contains_key("main") {
+                    return Err("Missing primary window.");
+                }
+                self.layout.windows = windows;
+                self.session.windows = views;
                 self.layout.id = new_id();
                 self.session.layout_id.clone_from(&self.layout.id);
             }

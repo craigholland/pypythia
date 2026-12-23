@@ -1,5 +1,5 @@
 //! One native writer per desktop profile. The WebView cannot supply a path.
-use super::{event_id, Edit, Placement, Profile, Session, Snapshot, View};
+use super::{event_id, Edit, Profile, Session, Snapshot, View, Window};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -82,7 +82,12 @@ fn decode(bytes: &[u8]) -> Result<Profile, &'static str> {
         || !profile.read_ids.iter().all(|s| event_id(s))
         || profile.layout.windows.iter().any(|w| {
             w.id.is_empty()
+                || !w
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 || !seen.insert(w.id.as_str())
+                || (!w.primary && !w.id.starts_with("research-"))
                 || w.primary != (w.id == "main")
                 || !w.placement.valid()
         })
@@ -185,11 +190,22 @@ impl Store {
         }
     }
 
+    pub fn records(&self) -> Result<Vec<(Window, View)>, &'static str> {
+        let state = self.state.lock().map_err(|_| UNAVAILABLE)?;
+        state
+            .profile
+            .layout
+            .windows
+            .iter()
+            .map(|w| Ok((w.clone(), state.profile.snapshot(&w.id, None)?.view)))
+            .collect()
+    }
+
     pub fn apply(
         &self,
         label: &str,
         edit: Edit,
-        placement: Option<Placement>,
+        capture: Option<Vec<(Window, View)>>,
     ) -> Result<Snapshot, &'static str> {
         let mut state = self.state.lock().map_err(|_| UNAVAILABLE)?;
         if matches!(edit, Edit::Load {}) {
@@ -200,7 +216,7 @@ impl Store {
             .as_ref()
             .ok_or(state.warning.unwrap_or(UNAVAILABLE))?;
         let mut next = state.profile.clone();
-        next.edit(label, edit, placement, || Uuid::new_v4().to_string())?;
+        next.edit(label, edit, capture, || Uuid::new_v4().to_string())?;
         let bytes = serde_json::to_vec_pretty(&next).map_err(|_| FAILED)?;
         if let Some(prior) = &state.good {
             replace(dir, BACKUP, prior).map_err(|_| FAILED)?;

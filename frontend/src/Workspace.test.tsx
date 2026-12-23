@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { running } from "./fixtures.test-data";
 import { App } from "./main";
 import { parseProfile, type Edit } from "./profile";
+import { parseLayout } from "./displays";
 
 const invoke = vi.hoisted(() => vi.fn());
 const controls = vi.hoisted(() => ({
@@ -15,10 +16,46 @@ const controls = vi.hoisted(() => ({
 }));
 type CloseHandler = (event: { preventDefault: () => void }) => void;
 const listeners = new Set<CloseHandler>();
+type Listener = (event: { payload: unknown }) => void;
+const events = new Map<string, Set<Listener>>();
+async function listen(event: string, listener: Listener) {
+  const set = events.get(event) ?? new Set<Listener>();
+  set.add(listener);
+  events.set(event, set);
+  return () => set.delete(listener);
+}
+function emit(event: string, payload: unknown) {
+  for (const listener of events.get(event) ?? []) listener({ payload });
+}
+const rect = { x: 0, y: 0, width: 1920, height: 1080 };
+const layout = {
+  displays: [
+    {
+      name: "right",
+      bounds: rect,
+      work: rect,
+      scale: 1.5,
+      primary: true,
+      usable: true,
+    },
+  ],
+  windows: [
+    {
+      id: "main",
+      display: "right",
+      assignment: "right",
+      missing: false,
+      section: "Overview",
+    },
+  ],
+  dirty: false,
+};
+const inspect = vi.fn(async (): Promise<unknown> => layout);
+const approve = vi.fn(async () => true);
 const onCloseRequested =
   vi.fn<(handler: CloseHandler) => Promise<() => void>>();
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ ...controls, onCloseRequested }),
+  getCurrentWindow: () => ({ ...controls, onCloseRequested, listen }),
 }));
 
 // Tauri destroys a window automatically if a listener does not cancel the event.
@@ -112,7 +149,11 @@ beforeEach(() => {
     };
   });
   controls.close.mockImplementation(async () => nativeClose());
+  inspect.mockReset();
+  approve.mockReset();
   invoke.mockReset().mockImplementation(async (cmd, args) => {
+    if (cmd === "desktop_layout") return inspect();
+    if (cmd === "desktop_close") return approve();
     if (cmd === "desktop_profile") return desktop(args.change);
     if (cmd === "subscribe") {
       observers.set(args.updates.id, args.updates.onmessage);
@@ -133,13 +174,20 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   expect(observers.size).toBe(0);
   expect(listeners.size).toBe(0);
+  for (const set of events.values()) expect(set.size).toBe(0);
   expect(
     invoke.mock.calls
       .map(([cmd]) => cmd)
       .every((cmd) =>
-        ["subscribe", "unsubscribe", "mounted", "desktop_profile"].includes(
-          cmd,
-        ),
+        [
+          "subscribe",
+          "unsubscribe",
+          "mounted",
+          "desktop_profile",
+          "desktop_layout",
+          "desktop_close",
+          "desktop_ready",
+        ].includes(cmd),
       ),
   ).toBe(true);
 });
@@ -551,6 +599,144 @@ test("listener failure blocks edits before any window can lose its pending queue
   expect(main.querySelector("nav")).toBeNull();
   expect(button(main, "Retry")).toBeTruthy();
   expect(observers.size).toBe(0);
+});
+
+test("a structural close can cancel, remain open on failed save, then discard", async () => {
+  inspect.mockResolvedValue({ ...layout, dirty: true });
+  approve
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(false)
+    .mockRejectedValueOnce("Cannot save")
+    .mockResolvedValueOnce(true);
+  const main = await mount();
+  expect(button(main, "Displays *")).toBeTruthy();
+  await act(async () => nativeClose());
+  expect(controls.destroy).not.toHaveBeenCalled();
+  await click(button(main, "Cancel"));
+  expect(main.querySelector("dialog")).toBeNull();
+  await click(button(main, "Markets"));
+  await act(async () => nativeClose());
+  await click(button(main.querySelector("dialog")!, "Save"));
+  expect(main.querySelector("dialog")?.textContent).toContain("Cannot save");
+  expect(controls.destroy).not.toHaveBeenCalled();
+  await click(button(main, "Discard"));
+  expect(invoke).toHaveBeenCalledWith("desktop_close", { decision: "discard" });
+  expect(controls.destroy).toHaveBeenCalledOnce();
+});
+
+test("secondary acknowledges only after the queued selection, then resumes after release", async () => {
+  const other = await mount(false);
+  let finish!: (v: unknown) => void;
+  desktop.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await click(button(other, "Markets"));
+  await click(button(other, "Select Daily"));
+  emit("layout-prepare", "current");
+  expect(invoke.mock.calls.some(([cmd]) => cmd === "desktop_ready")).toBe(
+    false,
+  );
+  await act(async () => finish(defaults));
+  expect(desktop).toHaveBeenLastCalledWith({
+    action: "navigate",
+    view: { section: "Markets", timeframe: "1D" },
+  });
+  expect(invoke).toHaveBeenCalledWith("desktop_ready", {
+    token: "current",
+    saved: true,
+  });
+  emit("layout-release", "old");
+  await click(button(other, "Results"));
+  expect(other.querySelector("[aria-current]")?.textContent).toBe("Markets");
+  emit("layout-release", "current");
+  await click(button(other, "Results"));
+  expect(other.querySelector("[aria-current]")?.textContent).toBe("Results");
+  await act(async () => nativeClose());
+  expect(approve).not.toHaveBeenCalled();
+  expect(controls.destroy).toHaveBeenCalledOnce();
+});
+
+test("Displays maps physical monitors, disables small work areas and can recover a missing window", async () => {
+  const screen = layout.displays[0];
+  const left = { x: -2560, y: 3, width: 2560, height: 1440 };
+  const small = { x: -2560, y: 1443, width: 480, height: 720 };
+  inspect.mockResolvedValue({
+    ...layout,
+    displays: [
+      {
+        ...screen,
+        name: "left",
+        bounds: left,
+        work: { ...left, height: 1392 },
+        scale: 1,
+        primary: false,
+      },
+      {
+        ...screen,
+        name: "portrait",
+        bounds: small,
+        work: { ...small, height: 672 },
+        scale: 1,
+        primary: false,
+        usable: false,
+      },
+      {
+        ...screen,
+        bounds: { ...rect, width: 3840, height: 2160 },
+        work: { ...rect, width: 3840, height: 2088 },
+      },
+    ],
+    windows: [
+      ...layout.windows,
+      {
+        id: "research-2",
+        section: "Markets",
+        display: null,
+        assignment: "missing",
+        missing: true,
+      },
+    ],
+  });
+  const main = await mount();
+  await click(button(main, "Review placement"));
+  const dialog = main.querySelector("dialog")!;
+  expect(
+    dialog.querySelector(".monitor-map svg")?.getAttribute("viewBox"),
+  ).toBe("-2560 0 6400 2163");
+  expect(dialog.textContent).toContain("3840 × 2160 · 150%");
+  expect(dialog.textContent).toContain("Usable 480 × 672");
+  expect(dialog.textContent).toContain("Choose a temporary display");
+  expect(button(dialog, "Add window on display 2").disabled).toBe(true);
+  await click(button(dialog, "Add window on display 1"));
+  expect(invoke).toHaveBeenCalledWith("desktop_layout", {
+    operation: { action: "add", display: "left" },
+  });
+  const select = dialog.querySelector<HTMLSelectElement>(
+    'select[aria-label="Move Secondary 1"]',
+  )!;
+  await act(async () => {
+    select.value = "left";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(invoke).toHaveBeenCalledWith("desktop_layout", {
+    operation: { action: "move", display: "left", window: "research-2" },
+  });
+});
+
+test("invalid display and window projections cannot drive placement", () => {
+  for (const bad of [
+    null,
+    { ...layout, dirty: 0 },
+    { ...layout, displays: [...layout.displays, ...layout.displays] },
+    { ...layout, displays: [{ ...layout.displays[0], scale: Infinity }] },
+    { ...layout, windows: [{ ...layout.windows[0], display: "gone" }] },
+    { ...layout, windows: [{ ...layout.windows[0], id: "secondary" }] },
+    { ...layout, windows: [...layout.windows, ...layout.windows] },
+  ]) {
+    expect(() => parseLayout(bad)).toThrow("Invalid display");
+  }
 });
 
 test("typed boundary rejects malformed native state", async () => {

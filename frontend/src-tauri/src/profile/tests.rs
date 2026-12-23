@@ -42,7 +42,7 @@ fn sample() -> Value {
     let mut doc = serde_json::to_value(Profile::default()).unwrap();
     let windows = doc["layout"]["windows"].as_array_mut().unwrap();
     let mut second = windows[0].clone();
-    second["id"] = json!("right");
+    second["id"] = json!("research-right");
     second["primary"] = json!(false);
     second["placement"] =
         json!({"monitor":"display-2","x":2560,"y":0,"width":3840,"height":2160,"maximized":false});
@@ -68,6 +68,7 @@ fn navigation_survives_relaunch_and_restore_only_resets_its_own_state() {
             width: 2560,
             height: 1440,
             maximized: true,
+            reference: None,
         };
         store
             .apply("main", Edit::Preferences { preferences: prefs }, None)
@@ -83,7 +84,7 @@ fn navigation_survives_relaunch_and_restore_only_resets_its_own_state() {
             .unwrap();
         store
             .apply(
-                "right",
+                "research-right",
                 Edit::Navigate {
                     view: view(Section::Designer),
                 },
@@ -96,7 +97,11 @@ fn navigation_survives_relaunch_and_restore_only_resets_its_own_state() {
                 Edit::Save {
                     view: view(Section::Markets),
                 },
-                Some(placement),
+                Some({
+                    let mut capture = store.records().unwrap();
+                    capture[0].0.placement = placement;
+                    capture
+                }),
             )
             .unwrap();
         let saved = dir.read()["layout"].clone();
@@ -106,7 +111,7 @@ fn navigation_survives_relaunch_and_restore_only_resets_its_own_state() {
         assert_eq!(saved["windows"][1]["section"], "Expression Designer");
         store
             .apply(
-                "right",
+                "research-right",
                 Edit::Navigate {
                     view: view(Section::Results),
                 },
@@ -114,12 +119,14 @@ fn navigation_survives_relaunch_and_restore_only_resets_its_own_state() {
             )
             .unwrap();
         assert_eq!(dir.read()["layout"], saved);
-        assert!(store.apply("right", Edit::Restore {}, None).is_err());
+        assert!(store
+            .apply("research-right", Edit::Restore {}, None)
+            .is_err());
         assert!(store.apply("missing", Edit::Load {}, None).is_err());
     }
     {
         let store = dir.open();
-        let right = store.apply("right", Edit::Load {}, None).unwrap();
+        let right = store.apply("research-right", Edit::Load {}, None).unwrap();
         assert_eq!(right.saved, Section::Designer);
         assert_eq!(right.view, view(Section::Results));
         let left = store.apply("main", Edit::Restore {}, None).unwrap();
@@ -130,7 +137,7 @@ fn navigation_survives_relaunch_and_restore_only_resets_its_own_state() {
         let store = dir.open();
         assert_eq!(
             store
-                .apply("right", Edit::Load {}, None)
+                .apply("research-right", Edit::Load {}, None)
                 .unwrap()
                 .view
                 .section,
@@ -158,7 +165,7 @@ fn obsolete_or_malformed_sessions_are_local_to_the_bad_override() {
     let dir = Folder::new();
     let mut doc = sample();
     doc["session"] = json!({"layout_id":"initial","windows":{
-        "main":view(Section::Markets), "right":{"section":"Removed"},"removed":view(Section::Indicators)
+        "main":view(Section::Markets), "research-right":{"section":"Removed"},"removed":view(Section::Indicators)
     }});
     dir.write(doc.clone());
     {
@@ -168,7 +175,10 @@ fn obsolete_or_malformed_sessions_are_local_to_the_bad_override() {
             view(Section::Markets)
         );
         assert_eq!(
-            store.apply("right", Edit::Load {}, None).unwrap().view,
+            store
+                .apply("research-right", Edit::Load {}, None)
+                .unwrap()
+                .view,
             View::default()
         );
         assert!(store.apply("removed", Edit::Load {}, None).is_err());
@@ -178,7 +188,7 @@ fn obsolete_or_malformed_sessions_are_local_to_the_bad_override() {
     let store = dir.open();
     store
         .apply(
-            "right",
+            "research-right",
             Edit::Navigate {
                 view: view(Section::Results),
             },
