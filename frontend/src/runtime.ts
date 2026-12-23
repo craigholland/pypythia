@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { parseRuntimeSnapshot, receiptTime, type Snapshot } from "./health";
+import { parseInbox, type Inbox } from "./notifications";
 
 export type Observation = (Snapshot | { state: "connecting"; reason: null }) & {
   receivedAt: bigint;
+  inbox?: Inbox;
 };
 
 // The native application owns startup, transport, polling, and message order.
 // This effect only attaches a view and validates observations at the IPC boundary.
 export function useRuntime(): Observation {
+  const [inbox, update] = useState<Inbox>();
   const [observation, set] = useState<Observation>({
     state: "connecting",
     reason: null,
@@ -32,7 +35,26 @@ export function useRuntime(): Observation {
       }
     }
     const updates = new Channel<unknown>(receive);
-    const registered = invoke("subscribe", { updates });
+    const notifications = new Channel<unknown>((value) => {
+      if (!active) return;
+      const next = parseInbox(value);
+      update(
+        (previous) =>
+          next ?? {
+            history: {
+              events: [],
+              expired: false,
+              replaced: false,
+              missing: [],
+            },
+            storage_failed: false,
+            ...previous,
+            status: "invalid",
+            incomplete: true,
+          },
+      );
+    });
+    const registered = invoke("subscribe", { updates, notifications });
     registered.catch((error) =>
       receive({ state: "unavailable", reason: String(error) }),
     );
@@ -43,5 +65,5 @@ export function useRuntime(): Observation {
         .catch(console.error);
     };
   }, []);
-  return observation;
+  return { ...observation, inbox };
 }

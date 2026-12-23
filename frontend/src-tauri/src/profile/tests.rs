@@ -362,7 +362,7 @@ fn native_boundary_rejects_arbitrary_sections_paths_and_read_ids() {
         json!({
             "saved":"Overview","view":{"section":"Overview","timeframe":null},
             "preferences":{"sunday_first":false,"month_first":false,"twelve_hour":false,"local_clock":false},
-            "warning":null
+            "warning":null,"read_ids":[]
         })
     );
 }

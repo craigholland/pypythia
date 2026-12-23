@@ -7,6 +7,7 @@ mod tests;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) use disk::replace;
 pub use disk::{separate_directory, Store};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -176,6 +177,7 @@ pub struct Snapshot {
     pub view: View,
     pub saved: Section,
     preferences: Preferences,
+    read_ids: BTreeSet<String>,
     warning: Option<&'static str>,
 }
 
@@ -213,6 +215,7 @@ impl Profile {
             view,
             saved,
             preferences: self.preferences,
+            read_ids: self.read_ids.clone(),
             warning,
         })
     }

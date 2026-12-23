@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { running } from "./fixtures.test-data";
 import mixed from "../../contracts/fixtures/health-mixed.json";
+import page from "../../contracts/fixtures/runtime-events.json";
+import { parseInbox } from "./notifications";
 import { App } from "./main";
 import { parseProfile, type Edit } from "./profile";
 import { parseLayout } from "./displays";
@@ -79,6 +81,27 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const observers = new Map<number, (value: unknown) => void>();
+const feeds = new Map<number, (value: unknown) => void>();
+const entries = page.events.map((e) => ({
+  ...e,
+  generation: page.next.generation,
+}));
+const current = {
+  status: "current",
+  incomplete: false,
+  storage_failed: false,
+  history: {
+    events: entries,
+    expired_at: null,
+    replaced_at: null,
+    missing: [],
+  },
+};
+async function notify(inbox: unknown) {
+  await act(async () => {
+    for (const send of feeds.values()) send(inbox);
+  });
+}
 let latest: unknown;
 async function publish(snapshot: unknown) {
   latest = snapshot;
@@ -165,10 +188,14 @@ beforeEach(() => {
     if (cmd === "desktop_close") return approve();
     if (cmd === "desktop_profile") return desktop(args.change);
     if (cmd === "subscribe") {
+      feeds.set(args.updates.id, args.notifications.onmessage);
       observers.set(args.updates.id, args.updates.onmessage);
       args.updates.onmessage(latest);
     }
-    if (cmd === "unsubscribe") observers.delete(args.id);
+    if (cmd === "unsubscribe") {
+      observers.delete(args.id);
+      feeds.delete(args.id);
+    }
   });
   desktop.mockClear();
 });
@@ -182,6 +209,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   expect(observers.size).toBe(0);
+  expect(feeds.size).toBe(0);
   expect(listeners.size).toBe(0);
   for (const set of events.values()) expect(set.size).toBe(0);
   expect(
@@ -449,11 +477,11 @@ test("F11 is usable from startup and has a visible exit", async () => {
   expect(main.querySelector(".focused")).toBeNull();
 });
 
-test("primary controls expose diagnostics, placeholders and native actions", async () => {
+test("primary controls expose diagnostics, notifications and native actions", async () => {
   const main = await mount();
   await click(button(main, "Notifications"));
   expect(main.querySelector("dialog[open]")?.textContent).toContain(
-    "Under Development",
+    "Waiting for runtime status",
   );
   await click(button(main, "Close dialog"));
   await click(button(main, "Settings"));
@@ -896,6 +924,7 @@ test("typed boundary rejects malformed native state", async () => {
   for (const reply of [
     null,
     { ...defaults, saved: "Missing" },
+    { ...defaults, read_ids: ["invalid"] },
     { ...defaults, view: { section: "Results", timeframe: "never" } },
     { ...defaults, preferences: { ...defaults.preferences, local_clock: 1 } },
   ])
@@ -907,4 +936,173 @@ test("typed boundary rejects malformed native state", async () => {
   );
   expect(main.querySelector("[aria-current]")?.textContent).toBe("Overview");
   expect(button(main, "Backend running")).toBeTruthy();
+});
+
+test("mark shown captures exact IDs, never advances delivery and leaves later arrivals unread", async () => {
+  const main = await mount();
+  const secondary = await mount(false);
+  expect(feeds.size).toBe(2);
+  const [first] = entries;
+  await notify({
+    ...current,
+    history: {
+      ...current.history,
+      events: [{ ...first, sequence: "0", generation: null }],
+    },
+    status: "offline",
+  });
+  expect(button(secondary, "Notifications")).toBeUndefined();
+  await click(button(main, "Notifications"));
+  expect(main.querySelector(".inbox")?.textContent).toContain(
+    "Confirmed offline",
+  );
+  const calls = desktop.mock.calls.length;
+  let complete!: (value: unknown) => void;
+  desktop.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  await click(button(main, "Mark shown as read"));
+  expect(desktop.mock.calls.slice(calls)).toEqual([
+    [{ action: "read", ids: [first.event_id] }],
+  ]);
+  expect(button(main, "Mark shown as read").disabled).toBe(true);
+  await notify(current);
+  await act(async () => complete({ ...defaults, read_ids: [first.event_id] }));
+  const inbox = main.querySelector(".inbox")!;
+  expect(inbox.querySelectorAll("li")).toHaveLength(2);
+  expect(inbox.querySelector(".seen")?.textContent).toContain(
+    "Backend stopped",
+  );
+  expect(inbox.querySelector(".unread")?.textContent).toContain(
+    "Backend started",
+  );
+  expect(inbox.querySelector(".seen")?.textContent).toContain(
+    "#9007199254740993",
+  );
+  expect(inbox.querySelector(".unread")?.textContent).toContain(
+    "#9007199254740994",
+  );
+  expect(inbox.textContent).not.toContain("Confirmed offline");
+  expect(inbox.querySelector("time")?.textContent).toContain("UTC");
+  expect(button(main, "Notifications").getAttribute("aria-description")).toBe(
+    "1 unread",
+  );
+  await click(button(main, "Close dialog"));
+  await click(button(main, "Notifications"));
+  expect(main.querySelectorAll(".inbox .unread")).toHaveLength(1);
+  desktop.mockRejectedValueOnce("Cannot save");
+  await click(button(main, "Mark shown as read"));
+  expect(main.querySelector("dialog [role=alert]")?.textContent).toContain(
+    "Cannot save",
+  );
+  expect(main.querySelectorAll(".inbox .unread")).toHaveLength(1);
+  await click(button(main.querySelector("dialog")!, "Runtime Diagnostics"));
+  expect(button(main, "Get receipt")).toBeTruthy();
+});
+
+test("delivery warnings override current, persist on a broken update and allow diagnostics", async () => {
+  const main = await mount();
+  await click(button(main, "Settings"));
+  const dialog = main.querySelector("dialog")!;
+  await click(button(dialog, "Notifications"));
+  for (const [patch, message] of [
+    [{ storage_failed: true }, "Delivery paused"],
+    [{ incomplete: true }, "History incomplete"],
+    [{ status: "unavailable" }, "Event feed unavailable"],
+    [{ status: "unsupported" }, "does not support event history"],
+    [
+      {
+        history: {
+          ...current.history,
+          expired_at: "1800000000000",
+          replaced_at: "1800000000100",
+          missing: [
+            { first: "42", last: "57", generation: page.next.generation },
+          ],
+        },
+      },
+      "Missing sequences 42–57",
+    ],
+  ] as const) {
+    await notify({ ...current, ...patch });
+    expect(dialog.textContent).toContain(message);
+    expect(dialog.textContent).not.toContain("Up to date");
+    expect(main.querySelector(".bell b")?.textContent).toBe("!");
+  }
+  expect(dialog.textContent).toContain("Journal replaced");
+  expect(dialog.textContent).toContain("Events expired");
+  await notify({ status: "current", history: { events: [] } });
+  expect(dialog.textContent).toContain("Invalid notification update");
+  expect(dialog.querySelectorAll(".inbox li")).toHaveLength(2);
+  await notify(current);
+  expect(dialog.textContent).toContain("Up to date");
+  await click(button(dialog.querySelector(".inbox")!, "Runtime Diagnostics"));
+  expect(button(dialog, "Run check")).toBeTruthy();
+});
+
+test("only displayed events enter read state, with textual severity, impact, worker and safe unknown kinds", async () => {
+  const main = await mount();
+  const events = Array.from({ length: 26 }, (_, i) => ({
+    ...entries[0],
+    component: "worker",
+    worker_type: "azure-curve",
+    reason_code: "cooldown",
+    severity: i === 25 ? 3 : 2,
+    kind: i === 25 ? 999 : i === 24 ? 6 : 5,
+    sequence: String(i + 1),
+    event_id: (i + 1).toString(16).padStart(32, "0"),
+  }));
+  await notify({ ...current, history: { ...current.history, events } });
+  await click(button(main, "Notifications"));
+  const inbox = main.querySelector(".inbox")!;
+  expect(inbox.querySelectorAll("li")).toHaveLength(25);
+  for (const text of [
+    "azure-curve",
+    "cooldown",
+    "Warning",
+    "Error",
+    "Worker lost",
+    "Worker recovered",
+    "replacement reported ready",
+    "Impact unknown",
+  ])
+    expect(inbox.textContent).toContain(text);
+  const ids = events
+    .slice(1)
+    .reverse()
+    .map((e) => e.event_id);
+  desktop.mockResolvedValueOnce({ ...defaults, read_ids: ids });
+  await click(button(inbox, "Mark shown as read"));
+  expect(desktop).toHaveBeenLastCalledWith({ action: "read", ids });
+  await click(button(inbox, "Show earlier events"));
+  expect(inbox.querySelectorAll(".unread")).toHaveLength(1);
+});
+
+test("the notification boundary rejects invalid context, unsafe numeric fields, duplicates and reversed positions", () => {
+  const [first, second] = entries;
+  const parsed = (events: unknown[]) =>
+    parseInbox({ ...current, history: { ...current.history, events } });
+  for (const patch of [
+    { generation: "bad" },
+    { sequence: "0" },
+    { sequence: 1 },
+    { occurred_at_unix_ms: 100 },
+    { reason_code: "a/b" },
+    { worker_type: "c:\\input" },
+    { severity: Infinity },
+    { occurred_at_unix_ms: "9223372036854775808" },
+    { sequence: "18446744073709551616" },
+  ])
+    expect(parsed([{ ...first, ...patch }])).toBeNull();
+  expect(parsed([first, first])).toBeNull();
+  expect(parsed([second, first])).toBeNull();
+  expect(
+    parsed([
+      { ...first, kind: 991, future: true },
+      { ...second, sequence: first.sequence, generation: "f".repeat(32) },
+    ]),
+  ).not.toBeNull();
 });

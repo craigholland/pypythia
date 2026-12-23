@@ -64,7 +64,7 @@ export type Receipt = {
   worker_pid: number;
 };
 
-function record(v: unknown): v is Record<string, unknown> {
+export function record(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
@@ -318,7 +318,7 @@ export function parseRuntimeSnapshot(value: unknown): Snapshot {
   };
 }
 
-function uint64(v: unknown): v is string {
+export function uint64(v: unknown): v is string {
   return (
     typeof v === "string" &&
     /^(0|[1-9][0-9]{0,19})$/.test(v) &&

@@ -9,7 +9,7 @@ const TICK: Duration = Duration::from_millis(10);
 fn desktop() -> (Runtime, Receiver<String>, Sender<Reply>) {
     let (requests, calls) = mpsc::channel();
     let (replies, responses) = mpsc::channel();
-    let runtime = Runtime::monitor(TICK, move |action| {
+    let runtime = Runtime::monitor(TICK, None, move |action| {
         requests
             .send(action.to_owned())
             .map_err(|e| e.to_string())?;
@@ -29,7 +29,7 @@ fn view(runtime: &Runtime, name: &str) -> (u32, Receiver<Value>) {
         Ok(())
     });
     let id = channel.id();
-    runtime.subscribe(name, channel).unwrap();
+    runtime.subscribe(name, channel, None).unwrap();
     (id, messages)
 }
 

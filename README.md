@@ -86,8 +86,8 @@ from Settings or from the bottom status bar to manage the backend, run a
 worker check or retrieve a receipt. Navigation retains each section in the
 current window. Press **F11** to hide the title bar, status bar and optional
 panels in that window. Press **F11** again or choose **Exit focus** to return.
-Markets and Expression Designer reserve space for future tools. The bell and
-regions marked **Under Development** have no research actions yet.
+Markets and Expression Designer reserve space for future tools. Regions
+marked **Under Development** have no research actions yet.
 
 Use **Displays**, also available in Settings, to add Research windows and
 move them between connected displays. The primary window owns these controls.
@@ -100,7 +100,17 @@ Saved Layout** clears navigation and selection overrides. Confirm **Restore
 Defaults** to replace the layout with one Overview window. Both actions keep
 preferences and notification read history. A missing assignment can use a
 temporary display without replacing its original mapping. Use **Refresh
-displays** after reconnecting a monitor. Notification delivery is separate work.
+displays** after reconnecting a monitor.
+
+The primary **Notifications** bell and **Settings → Notifications** show
+the same in-app history. A count indicates unread events. An exclamation
+mark indicates a history warning. Open the panel for the affected component,
+severity, impact and UTC time. **Runtime Diagnostics** takes you directly
+to the controls. Opening the bell never starts a backend or marks an event
+read. **Mark shown as read** applies to the displayed list at the time of
+the click. Later arrivals and events behind **Show earlier events** remain
+unread. See [Notification delivery](docs/desktop-profile.md#notification-delivery)
+for gaps, offline confirmations and recovery.
 
 **Settings → Date & Time** previews clock, date, week start and optional local
 time. **Apply** commits preferences, **OK** commits and closes, and **Cancel**

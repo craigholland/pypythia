@@ -83,6 +83,8 @@ fn command(app: &AppHandle, cmd: &str) -> Result<(), Box<dyn std::error::Error +
         "close" => main.close()?,
         "secondary-close" => secondary()?.close()?,
         "remount" => main.reload()?,
+        "bell" => main.eval("document.querySelector('button.bell')?.click()")?,
+        "mark" => main.eval("document.querySelector('.inbox .mark-shown')?.click()")?,
         "markets" => main.eval("document.querySelectorAll('nav button')[1].click()")?,
         "designer" => secondary()?.eval("document.querySelectorAll('nav button')[4].click()")?,
         "results" => secondary()?.eval("document.querySelectorAll('nav button')[6].click()")?,

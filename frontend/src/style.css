@@ -647,6 +647,100 @@ dialog {
 dialog::backdrop {
   background: #020915b8;
 }
+.bell b {
+  font:
+    700 0.85rem Consolas,
+    monospace;
+}
+dialog[aria-label="Notifications"] {
+  width: min(49rem, 95vw);
+}
+dialog[aria-label="Notifications"] .panel-heading {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+}
+.inbox {
+  padding: 0 1.4rem 1.2rem;
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+.settings-page .inbox {
+  padding: 0;
+}
+.inbox-actions,
+.event-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+.inbox-actions {
+  padding: 0.75rem 0;
+  color: var(--muted);
+  justify-content: space-between;
+}
+.inbox button {
+  color: var(--teal);
+  border: 1px solid var(--line);
+  font-weight: 600;
+}
+.history-warning {
+  border-left: 0.2rem solid var(--amber);
+  padding: 0.65rem 1rem;
+  color: var(--amber);
+  background: #382b1b;
+}
+.inbox li {
+  padding: 1rem;
+  border-left: 0.19rem solid transparent;
+  border-top: 1px solid var(--line);
+}
+.inbox li.unread {
+  background: #112431;
+  border-left-color: var(--teal);
+}
+.event-heading strong {
+  font-size: 1rem;
+}
+.event-heading b,
+.severity {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--teal);
+}
+.severity[data-level="2"] {
+  color: var(--amber);
+}
+.severity[data-level="3"] {
+  color: #ff97a4;
+}
+.event-heading time {
+  margin-left: auto;
+}
+.event-context,
+.event-heading time {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.inbox li p {
+  margin: 0.35rem 0;
+  color: var(--soft);
+}
+.event-target {
+  font-weight: 600;
+}
+.inbox-empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.7rem;
+  padding: 3rem 1rem;
+  color: var(--muted);
+}
+.inbox-empty .symbol {
+  width: 2rem;
+  height: 2rem;
+}
 .panel-heading {
   padding: 0.8rem 1.4rem;
   border-bottom: 1px solid var(--line);

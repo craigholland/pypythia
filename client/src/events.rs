@@ -13,14 +13,39 @@ pub struct Batch {
 }
 
 const INVALID: &str = "Invalid event page. History incomplete. Retain the previous cursor.";
-const UNSUPPORTED: &str = "This backend does not support runtime events.";
 const UNAVAILABLE: &str = "Event history unavailable or incomplete. Retain the previous cursor.";
+
+/// The host lacks the feed capability or does not implement the advertised RPC.
+#[derive(Debug)]
+pub struct Unsupported;
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This backend does not support runtime events.")
+    }
+}
+
+impl std::error::Error for Unsupported {}
 
 fn valid_code(s: &str) -> bool {
     s.len() <= 128
         && s.bytes().enumerate().all(|(i, b)| {
             b.is_ascii_alphanumeric() || b == b'_' || (i > 0 && matches!(b, b'.' | b'-'))
         })
+}
+
+/// Check safe event content on both transport and local cache boundaries.
+/// Sequence and generation belong to the enclosing page.
+pub fn valid_content(event: &RuntimeEvent) -> bool {
+    valid_id(&event.event_id)
+        && event.occurred_at_unix_ms > 0
+        && (event.launch.is_empty() || valid_id(&event.launch))
+        && matches!(
+            event.component.as_str(),
+            "supervisor" | "backend" | "worker" | "provider" | "journal"
+        )
+        && valid_code(&event.reason_code)
+        && valid_code(&event.worker_type)
 }
 
 fn validate(page: &RuntimeEventPage, limit: u32, after: Option<&RuntimeCursor>) -> Result<()> {
@@ -41,16 +66,8 @@ fn validate(page: &RuntimeEventPage, limit: u32, after: Option<&RuntimeCursor>) 
             || last.is_some_and(|n| {
                 event.sequence <= n || (gap == Gap::None && event.sequence != n + 1)
             })
-            || !valid_id(&event.event_id)
+            || !valid_content(event)
             || !seen.insert(&event.event_id)
-            || event.occurred_at_unix_ms <= 0
-            || !(event.launch.is_empty() || valid_id(&event.launch))
-            || !matches!(
-                event.component.as_str(),
-                "supervisor" | "backend" | "worker" | "provider" | "journal"
-            )
-            || !valid_code(&event.reason_code)
-            || !valid_code(&event.worker_type)
         {
             return Err(INVALID.into());
         }
@@ -87,7 +104,7 @@ pub async fn read(limit: u32, after: Option<RuntimeCursor>) -> Result<Batch> {
     }
     // Availability describes the last observation. Retry through the read-only
     // route even when the previous attempt failed during writer contention.
-    let feed = health.event_feed.ok_or(UNSUPPORTED)?;
+    let feed = health.event_feed.ok_or(Unsupported)?;
     let request = wire::RuntimeEventRequest {
         limit,
         after: after.clone(),
@@ -95,12 +112,14 @@ pub async fn read(limit: u32, after: Option<RuntimeCursor>) -> Result<Batch> {
     let page = client
         .get_runtime_events(for_launch(&dir, request, launch)?)
         .await
-        .map_err(|err| match err.code() {
-            tonic::Code::Unimplemented => UNSUPPORTED,
-            tonic::Code::OutOfRange => "Event cursor ahead of journal.",
-            tonic::Code::InvalidArgument => "Invalid runtime event request.",
-            tonic::Code::FailedPrecondition => "Backend launch changed. Refresh status.",
-            _ => UNAVAILABLE,
+        .map_err(|err| -> Box<dyn std::error::Error + Send + Sync> {
+            match err.code() {
+                tonic::Code::Unimplemented => Box::new(Unsupported),
+                tonic::Code::OutOfRange => "Event cursor ahead of journal.".into(),
+                tonic::Code::InvalidArgument => "Invalid runtime event request.".into(),
+                tonic::Code::FailedPrecondition => "Backend launch changed. Refresh status.".into(),
+                _ => UNAVAILABLE.into(),
+            }
         })?
         .into_inner();
     let current = state(&dir)?;

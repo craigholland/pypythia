@@ -1,4 +1,8 @@
 //! One desktop connection. A view can observe or request an action, never start a poller.
+mod archive;
+mod notifications;
+pub use notifications::Inbox;
+use notifications::Message;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -12,6 +16,7 @@ type Reply = Result<Value, String>;
 
 #[derive(Default)]
 struct Connection {
+    feed: Option<mpsc::Sender<Message>>,
     revision: u64,
     acting: bool,
     latest: Option<Value>,
@@ -31,6 +36,9 @@ impl Connection {
                 .unwrap_or_default();
             snapshot["desktop_received_at_unix_ms"] = json!(received.as_millis().to_string());
         }
+        if let Some(feed) = &self.feed {
+            let _ = feed.send(Message::Observe(snapshot.clone()));
+        }
         self.views
             .retain(|_, channel| channel.send(snapshot.clone()).is_ok());
         self.latest = Some(snapshot);
@@ -43,19 +51,27 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn start() -> std::io::Result<Self> {
-        Self::monitor(Duration::from_secs(4), |action| {
-            tauri::async_runtime::block_on(pythia_client::execute(action, "", ""))
-                .map_err(|err| err.to_string())
-        })
+    pub fn start(store: Arc<crate::profile::Store>) -> std::io::Result<Self> {
+        Self::monitor(
+            Duration::from_secs(4),
+            Some(notifications::start(store)?),
+            |action| {
+                tauri::async_runtime::block_on(pythia_client::execute(action, "", ""))
+                    .map_err(|err| err.to_string())
+            },
+        )
     }
 
     fn monitor(
         period: Duration,
+        feed: Option<mpsc::Sender<Message>>,
         observe: impl Fn(&str) -> Reply + Send + 'static,
     ) -> std::io::Result<Self> {
         let (stop, done) = mpsc::channel();
-        let connection = Arc::new(Mutex::new(Connection::default()));
+        let connection = Arc::new(Mutex::new(Connection {
+            feed,
+            ..Default::default()
+        }));
         let shared = connection.clone();
         thread::Builder::new()
             .name("desktop-health".into())
@@ -92,18 +108,29 @@ impl Runtime {
         Ok(Self { connection, stop })
     }
 
-    pub fn subscribe(&self, label: &str, updates: Channel<Value>) -> Result<(), String> {
+    pub fn subscribe(
+        &self,
+        label: &str,
+        updates: Channel<Value>,
+        notifications: Option<Channel<Inbox>>,
+    ) -> Result<(), String> {
         let mut state = self.connection.lock().unwrap();
         if let Some(snapshot) = &state.latest {
             updates.send(snapshot.clone()).map_err(|e| e.to_string())?;
         }
         // A reload can replace the entire document without running React cleanup.
+        if let (Some(feed), Some(channel)) = (&state.feed, notifications) {
+            let _ = feed.send(Message::Attach(label.to_owned(), updates.id(), channel));
+        }
         state.views.insert(label.to_owned(), updates);
         Ok(())
     }
 
     pub fn detach(&self, label: &str, id: Option<u32>) {
         let mut state = self.connection.lock().unwrap();
+        if let Some(feed) = &state.feed {
+            let _ = feed.send(Message::Detach(label.to_owned(), id));
+        }
         if id.is_none() || state.views.get(label).map(Channel::id) == id {
             state.views.remove(label);
         }
@@ -111,7 +138,9 @@ impl Runtime {
 
     pub fn shutdown(&self) {
         let _ = self.stop.send(());
-        self.connection.lock().unwrap().views.clear();
+        let mut connection = self.connection.lock().unwrap();
+        connection.feed = None;
+        connection.views.clear();
     }
 
     #[cfg(debug_assertions)]
