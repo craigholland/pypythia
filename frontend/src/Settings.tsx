@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { version } from "../package.json";
 import { Icon } from "./Icon";
 import { MonitorMap } from "./MonitorMap";
+import { InboxPanel, type NotificationProps } from "./InboxPanel";
 import type { DisplaysState } from "./displays";
 import type { Edit, Preferences, Profile } from "./profile";
 
@@ -178,6 +179,7 @@ function Displays({
 }
 
 export function Settings({
+  notifications,
   diagnostics,
   displays,
   arrangement,
@@ -188,6 +190,7 @@ export function Settings({
   setBusy,
   children,
 }: {
+  notifications: NotificationProps;
   diagnostics: boolean;
   displays: boolean;
   arrangement: DisplaysState;
@@ -282,11 +285,10 @@ export function Settings({
         );
       case "Notifications":
         return (
-          <>
-            <h3>In-app history</h3>
-            <p>Under Development</p>
-            <p>Restoring your layout keeps notification read history.</p>
-          </>
+          <InboxPanel
+            {...notifications}
+            diagnostics={() => show("Runtime Diagnostics")}
+          />
         );
       case "Runtime Diagnostics":
         return children;

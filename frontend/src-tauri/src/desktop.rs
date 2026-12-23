@@ -7,7 +7,10 @@ use crate::profile::{
     Edit, Section, Snapshot, Store, View,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use uuid::Uuid;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -233,12 +236,12 @@ pub struct Desktop {
     // Keep window membership stable during a drain. Never take this lock for
     // navigation, subscription or acknowledgements from another WebView.
     structure: Mutex<()>,
-    store: Store,
+    store: Arc<Store>,
     drain: drain::Drain,
 }
 
 impl Desktop {
-    pub fn start(app: &AppHandle, store: Store) -> Result<()> {
+    pub fn start(app: &AppHandle, store: Arc<Store>) -> Result<()> {
         app.manage(Self {
             scene: Mutex::default(),
             structure: Mutex::new(()),

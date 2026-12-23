@@ -138,7 +138,7 @@ fn load(dir: &Path) -> Result<Loaded, &'static str> {
     }
 }
 
-fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temp = dir.join(format!("{}.tmp", Uuid::new_v4()));
     let mut file = File::create_new(&temp)?;
     let written = file.write_all(bytes).and_then(|_| file.sync_all());
@@ -151,6 +151,11 @@ fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 impl Store {
+    // The notification mirror shares the profile's lifetime lock, not its document.
+    pub fn writer_directory(&self) -> Option<&Path> {
+        self.writer.as_ref().map(|(dir, _)| dir.as_path())
+    }
+
     pub fn open(dir: Option<PathBuf>) -> Self {
         let Some(dir) = dir else {
             return Self::temporary(UNAVAILABLE);

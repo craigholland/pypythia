@@ -10,7 +10,9 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { version } from "../package.json";
 import { Icon } from "./Icon";
-import { Pending, Research } from "./Research";
+import { Research } from "./Research";
+import { InboxPanel, type NotificationProps } from "./InboxPanel";
+import { warnings } from "./notifications";
 import {
   sections,
   type useProfile,
@@ -71,12 +73,16 @@ function StatusBar({
 
 function TitleBar({
   primary,
+  unread,
+  warning,
   dirty,
   section,
   navigate,
   open,
 }: {
   primary: boolean;
+  unread: number;
+  warning: boolean;
   dirty: boolean;
   section: Section;
   navigate: (section: Section) => void;
@@ -132,11 +138,25 @@ function TitleBar({
             <Icon name="Settings" />
           </button>
           <button
-            title="Notifications"
+            className="bell"
+            title={
+              "Notifications · " +
+              unread +
+              " unread" +
+              (warning ? " · History warning" : "")
+            }
             aria-label="Notifications"
+            aria-description={
+              unread + " unread" + (warning ? ", history warning" : "")
+            }
             onClick={() => open("Notifications")}
           >
             <Icon name="Notifications" />
+            {(warning || unread > 0) && (
+              <b className={warning ? "attention" : "good"}>
+                {warning ? "!" : unread > 99 ? "99+" : unread}
+              </b>
+            )}
           </button>
         </div>
       )}
@@ -258,6 +278,20 @@ export function Workspace({
       </div>
     );
   const active = state.view.section;
+  const notifications: NotificationProps = {
+    inbox: snapshot.inbox,
+    read: new Set(state.read_ids),
+    busy,
+    acknowledge: async (ids) => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        await commit({ action: "read", ids });
+      } finally {
+        setBusy(false);
+      }
+    },
+  };
   const navigate = (section: Section) => remember({ ...state.view, section });
   return (
     <div
@@ -269,6 +303,12 @@ export function Workspace({
     >
       <TitleBar
         primary={primary}
+        unread={
+          snapshot.inbox?.history.events.filter(
+            (e) => !notifications.read.has(e.event_id),
+          ).length ?? 0
+        }
+        warning={warnings(snapshot.inbox).length > 0}
         dirty={displays.layout?.dirty ?? false}
         section={active}
         navigate={navigate}
@@ -331,6 +371,7 @@ export function Workspace({
             children
           ) : panel !== "Notifications" ? (
             <Settings
+              notifications={notifications}
               diagnostics={panel === "Runtime Diagnostics"}
               displays={panel === "Displays"}
               arrangement={displays}
@@ -343,10 +384,7 @@ export function Workspace({
               {children}
             </Settings>
           ) : (
-            <div className="empty">
-              <Icon name={panel} />
-              <Pending />
-            </div>
+            <InboxPanel {...notifications} diagnostics={diagnostics} />
           )}
         </Panel>
       )}

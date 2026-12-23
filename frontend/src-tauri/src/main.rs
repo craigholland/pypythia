@@ -7,7 +7,7 @@ mod smoke;
 use profile::Store;
 use runtime::Runtime;
 use serde_json::Value;
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, sync::Arc};
 use tauri::{ipc::Channel, Manager, State, WebviewWindow};
 
 fn smoke() -> bool {
@@ -33,8 +33,9 @@ fn subscribe(
     window: WebviewWindow,
     runtime: State<'_, Runtime>,
     updates: Channel<Value>,
+    notifications: Channel<runtime::Inbox>,
 ) -> Result<(), String> {
-    runtime.subscribe(window.label(), updates)
+    runtime.subscribe(window.label(), updates, Some(notifications))
 }
 
 #[tauri::command]
@@ -99,9 +100,9 @@ fn main() {
                     return Err("Expected a disposable home with an isolated webview folder".into());
                 }
             }
-            app.manage(Runtime::start()?);
-            desktop::Desktop::start(app.handle(), Store::open(profile_directory(app)))
-                .map_err(|e| e.to_string())?;
+            let store = Arc::new(Store::open(profile_directory(app)));
+            app.manage(Runtime::start(store.clone())?);
+            desktop::Desktop::start(app.handle(), store).map_err(|e| e.to_string())?;
             #[cfg(debug_assertions)]
             if smoke::enabled() {
                 smoke::start(app.handle().clone());

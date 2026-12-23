@@ -32,7 +32,51 @@ receipts. Deleting just the current JSON may recover the previous copy.
   intact. Only explicit controls in Runtime Diagnostics operate the backend.
 - Read history is a set of exact event IDs. Marking the same ID twice is
   harmless. No cursor, journal entries or delivery actions belong to this
-  document. Notification delivery is pending.
+  document. A profile save cannot change the delivery position.
+
+## Notification delivery
+
+The primary bell and **Settings → Notifications** show the newest 25
+observations by UTC time. For equal timestamps the later archive entry
+appears first. This display order leaves journal replay and the cursor
+unchanged. **Show earlier events** extends the list. Each entry shows
+severity, affected component, impact and UTC time.
+**Mark shown as read** saves only the unread IDs in that
+list when clicked. If the profile save fails, the entries stay unread.
+Retry after correcting the profile error. Later arrivals remain unread
+even if they arrive before the write finishes. Opening the bell and
+restoring a layout leave read state alone.
+
+One native consumer per desktop uses the [shared read-only client](runtime-v1.md#event-delivery).
+While a supported runtime is online it reads up to 256 entries every two
+seconds and drains additional pages immediately. It backs off to at most
+32 seconds between failed attempts. A new window gets the same history.
+No window starts a consumer. Closing the desktop ends delivery. On reopen
+the desktop catches up from the saved cursor.
+
+The profile writer lock also protects a separate versioned file,
+`Profile/notifications.json`. Each replacement flushes events, gap
+warnings and cursor together. Interrupted temporary files are ignored.
+A failed save leaves the previous position intact. Delivery retries
+after storage recovers. An unreadable or newer mirror stays untouched.
+If necessary, close the desktop, preserve the folder and move the damaged
+mirror aside. On reopen the consumer can replay only what the runtime
+still retains. The desktop expires mirrored events after 90 days, including
+while open. Local gap notices expire 90 days after observation. The delivery
+cursor and separate set of read IDs survive expiry.
+
+A confirmed stop or terminal failure appears while offline. It has no
+journal position until its stable ID returns in the feed, where it appears
+once in sequence with its read state intact. A timeout creates no event.
+The bell never starts or repairs the backend. Use **Runtime Diagnostics**
+for deliberate lifecycle actions.
+
+History warnings distinguish an unavailable feed, unsupported backend,
+local storage failure, expired entries, journal replacement and incomplete
+history. Known missing sequence ranges include their journal generation.
+Replacement starts a new generation even if sequence numbers repeat.
+Earlier retained entries remain visible. Check the runtime logs before
+assuming a gap contains no activity.
 
 ## Arrange displays
 
@@ -101,7 +145,11 @@ window exits after its first observation. In `tests/test_live_windows.py`,
 `PYPYTHIA_SMOKE=windows` enables fixed commands on stdin for hidden native
 windows. It requires the isolated WebView folder under that test home.
 
-The fixture checks connected display geometry and subscriptions. It simulates
+The notification test also uses hidden windows. It loses and replaces a
+worker with the desktop closed, checks catch-up against the CLI, marks a
+confirmed stop read and verifies a terminal failure and restart against
+the same journal. The fixture checks connected display geometry and
+subscriptions. It simulates
 missing assignments by changing the disposable document. Separately verify
 readability, dragging and independent F11 on physical displays. Check unplug,
 temporary placement and reconnect on an approved test system.

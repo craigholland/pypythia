@@ -31,18 +31,21 @@ export type Preferences = {
   local_clock: boolean;
 };
 export type Profile = {
+  read_ids: string[];
   view: View;
   saved: Section;
   preferences: Preferences;
   warning: string | null;
 };
 export type Edit =
+  | { action: "read"; ids: string[] }
   | { action: "navigate" | "save"; view: View }
   | { action: "restore" }
   | { action: "defaults"; confirmed: true }
   | { action: "preferences"; preferences: Preferences };
 
 const initial: Profile = {
+  read_ids: [],
   view: { section: "Overview", timeframe: null },
   saved: "Overview",
   preferences: {
@@ -68,10 +71,14 @@ function validTimeframe(value: unknown): value is View["timeframe"] {
 export function parseProfile(reply: unknown): Profile {
   if (!record(reply) || !record(reply.view) || !record(reply.preferences))
     throw new Error("Invalid desktop profile response.");
-  const { view, preferences, saved, warning } = reply;
+  const { view, preferences, saved, warning, read_ids = [] } = reply;
   const { timeframe } = view;
   const { twelve_hour, month_first, sunday_first, local_clock } = preferences;
   if (
+    !Array.isArray(read_ids) ||
+    !read_ids.every(
+      (id) => typeof id === "string" && /^[0-9a-f]{32}$/.test(id),
+    ) ||
     !section(view.section) ||
     !section(saved) ||
     !validTimeframe(timeframe) ||
@@ -83,6 +90,7 @@ export function parseProfile(reply: unknown): Profile {
   )
     throw new Error("Invalid desktop profile response.");
   return {
+    read_ids,
     view: { section: view.section, timeframe },
     saved,
     preferences: { twelve_hour, month_first, sunday_first, local_clock },
@@ -258,12 +266,13 @@ export function useProfile(primary: boolean) {
     const result = pending.current.then(async () => {
       try {
         const next = await request(change);
-        // A preference write leaves the session untouched, including failed navigation.
-        if (change.action !== "preferences") navigationFailure.current = null;
+        const independent =
+          change.action === "preferences" || change.action === "read";
+        if (!independent) navigationFailure.current = null;
         const warning = navigationFailure.current ?? next.warning;
         if (id === revision.current)
           set((previous) =>
-            change.action === "preferences" && previous
+            independent && previous
               ? { ...next, view: previous.view, warning }
               : next,
           );

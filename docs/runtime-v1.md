@@ -165,7 +165,9 @@ history, malformed page or unknown gap returns an error without a cursor.
 Check `status` for an independent warning or confirmation. A read never
 repairs a stale lock or dispatches work. The native client validates the
 launch again after receiving the page. Only native code handles runtime
-paths, credentials and TLS. Neither interface persists delivery or read state.
+paths, credentials and TLS. The read-only library and CLI leave persistence to
+the caller. The [desktop consumer](desktop-profile.md#notification-delivery)
+commits each received page with its cursor and tracks read IDs separately.
 
 ### Confirming an offline transition
 
