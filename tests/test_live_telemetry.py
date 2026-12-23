@@ -1,5 +1,6 @@
 """Replay one captured health reply through both real clients on an isolated runtime."""
 
+import math
 import os
 import time
 
@@ -13,11 +14,46 @@ from backend.adapters.runtime import read, write
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
 
-pytestmark = pytest.mark.skipif(
-    os.getenv("PYPYTHIA_LIVE") != "1", reason="requires isolated Windows runtime"
-)
+
+def _assert_resources(expected, actual):
+    """Allow one adjacent float for nonzero utilization across WebView JSON."""
+    assert actual.keys() == expected.keys()
+    for name, scope in expected.items():
+        if scope is None:
+            assert actual[name] is None
+            continue
+        left, right = scope.copy(), actual[name].copy()
+        value = left.pop("utilization_percent")
+        observed = right.pop("utilization_percent")
+        assert left == right
+        if value is None:
+            assert observed is None
+            continue
+        assert type(observed) in (int, float)
+        if value == 0:
+            assert observed == 0
+        else:
+            assert 0 < observed <= 100
+            assert observed == math.nextafter(value, observed)
 
 
+def test_webview_round_trip_tolerance_is_limited_to_nonzero_utilization():
+    def sample(percent, memory="12"):
+        return {"machine": {"utilization_percent": percent, "memory_used_bytes": memory}}
+
+    cli_value = sample(12.471655328798185)
+    _assert_resources(cli_value, sample(12.471655328798184))
+    with pytest.raises(AssertionError):
+        _assert_resources(cli_value, sample(12.47165532879818))
+    with pytest.raises(AssertionError):
+        _assert_resources(cli_value, sample(12.471655328798184, "13"))
+    with pytest.raises(AssertionError):
+        _assert_resources(sample(0.0), sample(math.ulp(0.0)))
+    with pytest.raises(AssertionError):
+        _assert_resources(sample(None), sample(0.0))
+
+
+@pytest.mark.skipif(os.getenv("PYPYTHIA_LIVE") != "1", reason="requires isolated Windows runtime")
 def test_captured_health_reaches_cli_and_webview(live):
     running = cli("start")
     port = read("settings.json")["port"]
@@ -58,7 +94,7 @@ def test_captured_health_reaches_cli_and_webview(live):
         try:
             write("state.json", dict(state="running", launch=captured.launch))
             snapshot = cli("status")["resources"]
-            assert snapshot == webview()["resources"]
+            _assert_resources(snapshot, webview()["resources"])
             for name in ("job", "machine", "gpu"):
                 if not captured.resources.HasField(name):
                     assert snapshot[name] is None
@@ -75,7 +111,7 @@ def test_captured_health_reaches_cli_and_webview(live):
             captured.resources.machine.utilization_percent = 0.0
             captured.resources.job.ClearField("utilization_percent")
             boundary = cli("status")["resources"]
-            assert boundary == webview()["resources"]
+            _assert_resources(boundary, webview()["resources"])
             assert boundary["job"]["memory_used_bytes"] == str(2**64 - 1)
             assert boundary["machine"]["utilization_percent"] == 0
             assert boundary["job"]["utilization_percent"] is None
