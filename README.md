@@ -136,9 +136,12 @@ gets `UNAVAILABLE` when all workers of that type are occupied. Nothing is
 queued. Retry with the same saved name when a worker is free. You can still
 check health during computation.
 
-The first desktop launch can start the backend. Closing the window leaves supervision
-active in the signed-in, awake session. `status` only reads state. `restart` replaces
-the backend. An explicit `stop` persists across desktop launches. PostgreSQL has
+The first desktop launch can start the backend. Both the desktop and CLI start
+the supervisor without opening a Terminal window. Closing either client leaves
+supervision active while Windows is awake and you remain signed in, including
+while the workstation is locked. Check `Logs/backend.log` for startup output.
+`status` only reads state. `restart` replaces the backend.
+An explicit `stop` persists across desktop launches. PostgreSQL has
 an independent lifetime. To finish a session, close the UI and run
 
 ```powershell

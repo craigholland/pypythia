@@ -251,6 +251,10 @@ def verify_confirmation(live, status):
 def test_recovery(live):
     original = cli("start")
     supervisor = original["supervisor_pid"]
+    owner = psutil.Process(supervisor)
+    # Keep process identities while the tree is intact. An orphaned console
+    # host is no longer discoverable through the supervisor after shutdown.
+    owned = owner.children(recursive=True)
 
     def interrupt(pid):
         proc = psutil.Process(pid)
@@ -282,8 +286,11 @@ def test_recovery(live):
     assert third["supervisor_pid"] == supervisor
     assert not psutil.pid_exists(second["cpu_pids"][0])
     assert cli("restart")["backend_pid"] != third["backend_pid"]
+    owned.extend(owner.children(recursive=True))
     stopped = cli("stop")
     assert stopped["state"] == "stopped"
+    wait_until(lambda: not any(p.is_running() for p in [owner, *owned]))
+    assert all(idle(live / "State" / f"{name}.lock") for name in ("supervisor", "backend"))
     verify_confirmation(live, stopped)
     assert not any(r["component"] == "provider" for r in journal_rows(live))
     assert webview()["state"] == "stopped"

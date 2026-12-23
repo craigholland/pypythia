@@ -1,6 +1,8 @@
 """Use the actual supervisor loop and Windows locks with a virtual clock."""
 
 import os
+import subprocess as sp
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -52,6 +54,25 @@ def supervisor(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(lc, "terminate_backend", lambda proc, launch: setattr(proc, "end", now))
     return lc, simulate, launches
+
+
+@pytest.mark.parametrize(("command", "previous"), [("open", "new"), ("start", "stopped")])
+def test_supervisor_launch_without_terminal(supervisor, monkeypatch, command, previous):
+    lc, _, _ = supervisor
+    lc.write("state.json", {"state": previous})
+
+    def launch(args, *, creationflags, stdin, stdout, stderr, **kwargs):
+        assert args[4:6] == ["supervise", command]
+        assert creationflags == (
+            sp.CREATE_NO_WINDOW | sp.CREATE_NEW_PROCESS_GROUP | sp.CREATE_BREAKAWAY_FROM_JOB
+        )
+        assert stdin == sp.DEVNULL and kwargs["close_fds"]
+        assert stderr is stdout and Path(stdout.name) == lc.paths.log("backend.log")
+        lc.write("state.json", {"state": "running", "launch": "first"})
+
+    monkeypatch.setattr(lc.sp, "Popen", launch)
+    lc.control(command)
+    assert lc.state()["state"] == "running"
 
 
 @pytest.mark.parametrize(("duration", "ready"), [(0, False), (21, False), (90, False), (21, True)])
