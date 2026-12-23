@@ -2499,6 +2499,7 @@ name = "pythia"
 version = "0.2.1"
 dependencies = [
  "pythia-client",
+ "serde_json",
  "tokio",
 ]
 

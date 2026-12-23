@@ -11,54 +11,13 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
-from typing import ClassVar
+from typing import Literal
 
 from backend.adapters.paths import control
-from backend.domain.diagnostic import WORKER_KEY
+from backend.domain.errors import CursorAhead
+from backend.domain.history import Transition
 
 RETENTION_MS = 90 * 86400 * 1000
-
-
-@dataclass(frozen=True)
-class Transition:
-    """A single observation. Reuse this record verbatim when retrying a write."""
-
-    event_id: str
-    occurred_at_unix_ms: int
-    launch: str
-    kind: str
-    worker_type: str = ""
-
-    # Fixed codes only. Process output and exception details belong in local logs.
-    CODES: ClassVar[dict[str, tuple[str, str]]] = {
-        "backend_started": ("supervisor", "info"),
-        "backend_recovering": ("supervisor", "warning"),
-        "backend_stopped": ("supervisor", "info"),
-        "backend_failed": ("supervisor", "error"),
-        "worker_lost": ("worker", "warning"),
-        "worker_recovered": ("worker", "info"),
-        "worker_unavailable": ("worker", "warning"),
-        "provider_ready": ("provider", "info"),
-        "provider_lost": ("provider", "warning"),
-        "provider_unavailable": ("provider", "error"),
-        "history_gap": ("journal", "warning"),
-    }
-
-    def __post_init__(self):
-        """Reject unsafe context before accepting the record for persistence."""
-        if not re.fullmatch("[0-9a-f]{32}", self.event_id) or self.kind not in self.CODES:
-            raise ValueError("Invalid event identity or kind")
-        if not isinstance(self.launch, str) or (
-            self.launch and not re.fullmatch("[0-9a-f]{32}", self.launch)
-        ):
-            raise ValueError("Invalid launch identity")
-        if type(self.occurred_at_unix_ms) is not int or not 0 < self.occurred_at_unix_ms < 2**63:
-            raise ValueError("Invalid UTC timestamp")
-        if self.CODES[self.kind][0] == "worker":
-            if not WORKER_KEY.fullmatch(self.worker_type):
-                raise ValueError("Invalid worker key")
-        elif self.worker_type != "":
-            raise ValueError("Unexpected worker context")
 
 
 @dataclass(frozen=True)
@@ -67,23 +26,40 @@ class Position:
 
     generation: str
     sequence: int
-    gap: str = ""
+    gap: Literal["", "expired", "replaced"] = ""
+    expired_through: int = 0
 
     @classmethod
-    def resume(cls, db: sqlite3.Connection, generation: str, sequence: int) -> Position:
+    def resume(cls, db: sqlite3.Connection, generation: str | None, sequence: int) -> Position:
         """Check replacement before comparing numbers belonging to different generations."""
-        current, high, floor, expired = db.execute(
-            "SELECT generation,high,floor,expired_through FROM history"
+        # Separate indexed endpoint probes avoid scanning the retained history.
+        current, high, floor, expired, first, last, retained_expiry = db.execute(
+            """SELECT generation,high,floor,expired_through,
+                      (SELECT MIN(sequence) FROM events),
+                      (SELECT MAX(sequence) FROM events),
+                      EXISTS(SELECT 1 FROM events WHERE sequence=history.expired_through)
+               FROM history WHERE singleton=1"""
         ).fetchone()
+        if not (
+            re.fullmatch("[0-9a-f]{32}", current)
+            and all(type(n) is int for n in (high, floor, expired))
+            and 0 <= floor <= expired <= high
+            and not retained_expiry
+            and (first == floor + 1 if first is not None else floor == high)
+            and max(last or 0, expired) == high
+        ):
+            raise sqlite3.DatabaseError("Invalid history bounds")
+        if generation is None:
+            return cls(current, floor, "expired" if expired > floor else "", expired)
         if generation != current:
-            return cls(current, floor, "replaced")
+            return cls(current, floor, "replaced", expired)
         if sequence < 0 or sequence > high:
-            raise ValueError("Cursor outside journal range")
+            raise CursorAhead("Cursor outside journal range")
         if sequence < expired:
             # Concurrent producers can commit in a different order from observation.
             # Warn about holes without skipping retained entries before the last hole.
-            return cls(current, max(sequence, floor), "expired")
-        return cls(current, sequence)
+            return cls(current, max(sequence, floor), "expired", expired)
+        return cls(current, sequence, expired_through=expired)
 
 
 class Journal:
@@ -93,6 +69,7 @@ class Journal:
         """Resolve paths under protected State without opening the journal."""
         self.path: Path = control("events.sqlite3")
         self.warning = control("history-incomplete")
+        self.available = threading.Event()
 
     def replace_damaged(self, archive: Callable[[], None]) -> Path:
         """Replace only proven corruption under both runtime locks, keeping the original bytes."""
@@ -173,8 +150,10 @@ class Journal:
                     db.execute("DELETE FROM events WHERE occurred_at_unix_ms < ?", (cutoff,))
                     db.execute("""UPDATE history SET floor =
                         COALESCE((SELECT MIN(sequence)-1 FROM events), high)""")
+            self.available.set()
             return True
         except sqlite3.Error, OSError:
+            self.available.clear()
             self.mark_incomplete()
             return False
 

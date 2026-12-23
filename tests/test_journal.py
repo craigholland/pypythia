@@ -9,7 +9,8 @@ from dataclasses import replace
 
 import pytest
 
-from backend.adapters.journal import RETENTION_MS, Journal, Position, Transition, Writer
+from backend.adapters.journal import RETENTION_MS, Journal, Position, Writer
+from backend.domain.history import Transition
 
 NOW = 1_800_000_000_000
 LOSS = Transition("1" * 32, NOW, "a" * 32, "worker_lost", "arbitrary.batch")
@@ -68,8 +69,8 @@ def test_idle_retention_and_reopened_sequence(journal):
     assert Journal().persist((first, third), NOW + 2)
     assert snapshot(journal) == ((generation, 3, 2), [(3, third.event_id)])
     with closing(sqlite3.connect(journal.path)) as db:
-        assert Position.resume(db, generation, 0) == Position(generation, 2, "expired")
-        assert Position.resume(db, generation, 2) == Position(generation, 2)
+        assert Position.resume(db, generation, 0) == Position(generation, 2, "expired", 2)
+        assert Position.resume(db, generation, 2) == Position(generation, 2, expired_through=2)
         with pytest.raises(ValueError):
             Position.resume(db, generation, 4)
 
@@ -275,9 +276,9 @@ def test_interior_expiry_alerts_without_skipping_survivors(journal):
     (generation, high, floor), rows = snapshot(journal)
     assert (high, floor) == (3, 0) and [index for index, _ in rows] == [1, 3]
     with closing(sqlite3.connect(journal.path)) as db:
-        assert Position.resume(db, generation, 0) == Position(generation, 0, "expired")
-        assert Position.resume(db, generation, 1) == Position(generation, 1, "expired")
-        assert Position.resume(db, generation, 2) == Position(generation, 2)
+        assert Position.resume(db, generation, 0) == Position(generation, 0, "expired", 2)
+        assert Position.resume(db, generation, 1) == Position(generation, 1, "expired", 2)
+        assert Position.resume(db, generation, 2) == Position(generation, 2, expired_through=2)
 
 
 def test_interrupted_repair_retains_earlier_uncommitted_failure(journal):

@@ -12,8 +12,17 @@ if TYPE_CHECKING:
 from backend.adapters.rpc import MAJOR, authenticate, require_metadata
 from backend.domain.capacity import Capacity
 from backend.domain.diagnostic import Diagnostic, Grant
-from backend.domain.errors import CommitUncertain, Draining, StorageFailure, UpgradeRequired
+from backend.domain.errors import (
+    CommitUncertain,
+    CursorAhead,
+    Draining,
+    HistoryUnavailable,
+    StorageFailure,
+    UpgradeRequired,
+)
+from backend.domain.history import Cursor, EventPage
 from backend.domain.telemetry import Telemetry
+from backend.research_engine.contracts import EventHistory
 from backend.research_engine.engine import Engine
 from pythia_api.v1 import platform_pb2 as pb
 from pythia_api.v1 import platform_pb2_grpc as api
@@ -76,20 +85,55 @@ def _resources(latest: Telemetry, launch: str) -> pb.ResourceTelemetry:
     return result
 
 
+def _page(page: EventPage) -> pb.RuntimeEventPage:
+    """Encode validated transitions and preserve the exclusive resume position."""
+    result = pb.RuntimeEventPage(
+        next=pb.RuntimeCursor(generation=page.next.generation, sequence=page.next.sequence),
+        has_more=page.has_more,
+        gap=pb.RuntimeEventPage.Gap.Value("GAP_" + (page.gap or "none").upper()),
+    )
+    for sequence, item in page.events:
+        component, severity = item.CODES[item.kind]
+        result.events.add(
+            sequence=sequence,
+            event_id=item.event_id,
+            occurred_at_unix_ms=item.occurred_at_unix_ms,
+            launch=item.launch,
+            component=component,
+            severity=pb.RuntimeEvent.Severity.Value("SEVERITY_" + severity.upper()),
+            kind=pb.RuntimeEvent.Kind.Value("KIND_" + item.kind.upper()),
+            worker_type=item.worker_type,
+        )
+    return result
+
+
 class Platform(api.PlatformServicer):
     """Serve client operations for one authenticated backend launch."""
 
-    def __init__(self, engine: Engine, *, resources: Callable[[], Telemetry] | None = None):
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        resources: Callable[[], Telemetry] | None = None,
+        history: EventHistory | None = None,
+    ):
         """Bind the shared application service without starting executors."""
         self.engine = engine
         self.resources = resources
+        self.history = history
 
     def health(self):
         """Combine native status with this process's launch and contract metadata."""
         state = self.engine.status()
         current = state.capacity
         launch = os.environ["PYPYTHIA_LAUNCH"]
+        feed = self.history.status() if self.history else None
         return pb.Health(
+            event_feed=pb.RuntimeFeedStatus(
+                available=feed.available, history_incomplete=feed.history_incomplete
+            )
+            if feed
+            else None,
             launch=launch,
             contract_major=MAJOR,
             backend_pid=os.getpid(),
@@ -133,6 +177,26 @@ class Platform(api.PlatformServicer):
             grpc.StatusCode.FAILED_PRECONDITION,
             "Backend changed. Refresh status.",
         )
+
+    def GetRuntimeEvents(self, request: pb.RuntimeEventRequest, context):
+        """Authenticate before disclosing cursor validity, availability or retained events."""
+        self.check_launch(context)
+        if self.history is None:
+            return context.abort(grpc.StatusCode.UNIMPLEMENTED, "Runtime events unsupported")
+        try:
+            validate_event_request(request)
+            after = (
+                Cursor(request.after.generation, request.after.sequence)
+                if request.HasField("after")
+                else None
+            )
+            return _page(self.history.read(request.limit, after))
+        except CursorAhead:
+            return context.abort(grpc.StatusCode.OUT_OF_RANGE, "Cursor ahead of history")
+        except ValueError:
+            return context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Invalid runtime event request")
+        except HistoryUnavailable:
+            return context.abort(grpc.StatusCode.UNAVAILABLE, "History unavailable or incomplete")
 
     def SetGpu(self, request, context):
         """Apply authenticated GPU intent and return refreshed health."""

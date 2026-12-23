@@ -2,8 +2,7 @@
 
 The [platform schema](../contracts/proto/pythia_api/v1/platform.proto) adds three
 independent capabilities to Health. Both GetHealth and SetGpu return the same
-shape. Existing field numbers and the API major stay fixed. This change supplies
-contracts and fixtures. Hosts advertise a capability only once they implement it.
+shape. Existing field numbers and the API major stay fixed. Hosts advertise a capability only once they implement it.
 An older host omits these messages and can return UNIMPLEMENTED for a new RPC.
 
 ## Discovering workers and recovery
@@ -110,8 +109,12 @@ generically and never infer a permitted action from an unknown owner or kind.
 
 ## Event delivery
 
-`event_feed` presence advertises GetRuntimeEvents. A false `available` means
-history cannot currently be read. Surface `history_incomplete` even if the
+The presence of `event_feed` advertises GetRuntimeEvents. With no field or
+an UNIMPLEMENTED reply, report unsupported history and retain the cursor.
+`available` reflects the latest journal I/O in this backend. Health never
+opens SQLite. Retry reads with backoff even after a failed observation.
+A failed read reports UNAVAILABLE and marks history incomplete until a
+successful observation. A known writer gap stays visible independently. Surface `history_incomplete` even if the
 journal is unreachable. A client may still observe independent read-only
 status. Never start or repair the runtime to satisfy an event read.
 
@@ -127,9 +130,11 @@ The RPC reads only. It neither acknowledges events nor changes the journal.
 2. Return events in increasing sequence order within `next.generation`.
    Use journal order even when timestamps tie. `next.sequence` is the last
    returned sequence. On an empty page keep the valid input position or the
-   current retained floor for a new or rebased cursor. The floor is the last
-   purged sequence, initially zero. Never return `has_more` without progress.
-3. On expiry return GAP_EXPIRED and resume from the retained floor. On journal
+   current retained floor for a new or rebased cursor. The floor immediately precedes the
+   oldest retained row, or equals the high-water mark when empty. Never return `has_more` without progress.
+3. On expiry return GAP_EXPIRED and resume at the greater of the supplied
+   sequence and the floor. Out-of-order observations can expire inside a
+   page. Retain earlier survivors and warn on cursors before that hole. On journal
    replacement return GAP_REPLACED and rebase to the new generation before
    comparing sequence numbers. Signal a known discontinuity with GAP_INCOMPLETE
    or a history-gap event. Keep the independent incomplete flag visible if
@@ -139,6 +144,28 @@ The RPC reads only. It neither acknowledges events nor changes the journal.
    by `event_id`. Drain `has_more` pages before waiting to poll again. Keep
    per-profile read state separate. Never advance past an unknown gap reason
    without reporting incomplete history.
+
+### Native client and CLI
+
+`pythia_client::events::read(limit, after)` returns a validated batch.
+`pythia events [LIMIT [GENERATION SEQUENCE]]` prints one batch with
+`events`, `next`, `has_more`, numeric `gap` and `history_incomplete`.
+The default limit is 64. See the [page fixture](../contracts/fixtures/runtime-events.json)
+for two equal-time observations above the JavaScript safe integer range.
+
+| Gap | Consumer action |
+|---|---|
+| 0 | Continue in journal order. Check the independent warning. |
+| 1 | Report expired entries and accept retained survivors. |
+| 2 | Report replacement and use the new generation, even for a lower sequence. |
+| 3 | Warn about incomplete history and accept valid observations. |
+
+A missing backend, failed authentication, changed launch, cursor ahead of
+history, malformed page or unknown gap returns an error without a cursor.
+Check `status` for an independent warning or confirmation. A read never
+repairs a stale lock or dispatches work. The native client validates the
+launch again after receiving the page. Only native code handles runtime
+paths, credentials and TLS. Neither interface persists delivery or read state.
 
 ### Confirming an offline transition
 

@@ -19,3 +19,11 @@ class UpgradeRequired(StorageFailure):
 
 class CommitUncertain(RuntimeError):
     """A write may have committed. Only a retry with the original identity is safe."""
+
+
+class HistoryUnavailable(RuntimeError):
+    """The operational journal cannot currently supply a trustworthy page."""
+
+
+class CursorAhead(ValueError):
+    """A cursor cannot be ahead of the journal in its own generation."""

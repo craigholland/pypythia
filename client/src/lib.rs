@@ -12,6 +12,7 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use uuid::Uuid;
 
 mod decimal;
+pub mod events;
 
 mod wire {
     tonic::include_proto!("pythia.v1");
@@ -41,6 +42,10 @@ fn load(file: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(file)?)?)
 }
 
+fn valid_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 // Only expose confirmed offline identities. Missing or malformed state cannot
 // supply a confirmation, even if a caller has observed a failed health probe.
 fn confirmation(info: &Value) -> Option<Value> {
@@ -53,16 +58,11 @@ fn confirmation(info: &Value) -> Option<Value> {
     let id = item["event_id"].as_str()?;
     let at = item["occurred_at_unix_ms"].as_i64()?;
     let launch = item["launch"].as_str()?;
-    let valid = |s: &str| {
-        s.len() == 32
-            && s.bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
-    if !valid(id)
+    if !valid_id(id)
         || at <= 0
         || item["kind"] != kind
         || info["launch"] != launch
-        || !(valid(launch) || (kind == "backend_stopped" && launch.is_empty()))
+        || !(valid_id(launch) || (kind == "backend_stopped" && launch.is_empty()))
     {
         return None;
     }
@@ -88,10 +88,14 @@ fn state(dir: &Path) -> Result<Value> {
             } else {
                 "Supervisor missing. Use reset to confirm both processes are gone, then start."
             };
-            return Ok(json!({"state":"stale","reason":reason}));
+            return Ok(json!({"state":"stale","reason":reason,
+                "history_incomplete":info["history_incomplete"] == true}));
         }
         if info["state"] == "running" && !owned(dir, "backend.lock")? {
-            return Ok(json!({"state":"recovering","reason":"Waiting for the supervisor."}));
+            return Ok(
+                json!({"state":"recovering","reason":"Waiting for the supervisor.",
+                "history_incomplete":info["history_incomplete"] == true}),
+            );
         }
     }
     Ok(info)
@@ -353,7 +357,9 @@ pub async fn execute(action: &str, label: &str, executor: &str) -> Result<Value>
     let incomplete = info["history_incomplete"] == true;
     let mut result = request(dir, info, action, label, executor).await?;
     if !matches!(action, "diagnose" | "receipt")
-        && (incomplete || warning.try_exists().unwrap_or(true))
+        && (incomplete
+            || result["event_feed"]["history_incomplete"] == true
+            || warning.try_exists().unwrap_or(true))
     {
         result["history_incomplete"] = json!(true);
     }
@@ -374,7 +380,7 @@ async fn request(
             info = state(&dir)?;
         }
         "status" | "diagnose" | "receipt" | "gpu-on" | "gpu-off" => {}
-        _ => return Err("Expected start, status, diagnose NAME [WORKER_KEY] (see status for worker_catalog), receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
+        _ => return Err("Expected start, status, events [LIMIT [GENERATION SEQUENCE]], diagnose NAME [WORKER_KEY] (see status for worker_catalog), receipt NAME, gpu-on, gpu-off, stop, restart or reset".into()),
     }
     if info["state"] != "running" {
         if matches!(action, "diagnose" | "receipt" | "gpu-on" | "gpu-off") {
