@@ -13,7 +13,7 @@ from test_market_access import host as host
 from backend.adapters.development_files import FileRecord
 from backend.adapters.market_parquet import TICKS
 from backend.adapters.market_store import _Partitions
-from backend.domain.errors import MarketLimit, NoNextQuote, ReadDenied, StaleRead
+from backend.domain.errors import ExposureFailure, MarketLimit, NoNextQuote, ReadDenied, StaleRead
 from backend.domain.exposure import Period
 from backend.domain.market_access import Permit
 from backend.domain.market_replay import Candle, Gap, MarketView, MonthSlice, Offer, Tick, replay
@@ -109,6 +109,26 @@ def test_revoked_during_last_resolution_never_releases_results(host, cached):
         reader.read(replace(REQUEST, request_id="final"), b"", Mock())
     assert resolve.call_count == 2 and len(local.items) == 1 and source.call_count == 1
     assert bool(reader._cache) == cached
+
+
+def test_weekly_request_with_failed_audit_cannot_reach_storage(host, monkeypatch):
+    access, local, resolve, _ = host
+    audit = Mock(side_effect=ExposureFailure)
+    monkeypatch.setattr(local, "append", audit)
+    open_view = Mock(return_value=view([tick(OPEN, 0)]))
+    reader = MarketReader(access, Mock(), open_view)
+    weekly = replace(REQUEST, clocks=(Timeframe.WEEK,))
+    with pytest.raises(ReadDenied):
+        reader.read(weekly, b"", Mock())
+    audit.assert_called_once()
+    assert audit.call_args.args[0].period == Period(OPEN, OPEN + 120 * HOUR)
+    resolve.assert_not_called()
+    open_view.assert_not_called()
+    assert not reader._cache
+    allowed = reader.read(REQUEST, b"", Mock())
+    assert allowed.data.value.series[0].rows[0].count == 1
+    open_view.assert_called_once()
+    audit.assert_called_once()
 
 
 def test_bounded_snapshot_and_cross_method_conflicts(host):
