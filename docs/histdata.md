@@ -87,3 +87,6 @@ endings and manifest sequence offsets have no effect on this digest.
 - These are whole-file inspection results. Recompute counts within the
   permitted slice for bounded inspection. Never use the full report to
   populate replay, predict the end of a gap or scale a chart.
+
+The [synthetic publisher](market-publication.md) takes validated months
+in source order. Keep every source row, including exact duplicates.

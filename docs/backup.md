@@ -6,6 +6,11 @@ major version. Set `$python` and `$cli` as in the [setup guide](../README.md),
 point `PYPYTHIA_PGBIN` at the installed binaries and use absolute paths
 outside Git. The [initial migration](migrations.md) is a separate operation.
 
+The stopped snapshot includes all registered [market versions](market-publication.md)
+and their verified files. An unregistered directory or unfinished stage is
+outside the catalog and stays out of the backup. A missing or altered
+registered file blocks backup and restore.
+
 ## Take a stopped snapshot
 
 Close the desktop and all other clients and drain submissions. Leave

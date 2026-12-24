@@ -16,6 +16,7 @@ _TABLES = {
     "diagnostics": (snapshot.COLUMNS, "submission_id"),
     "exposure_events": (exposure.COLUMNS, "event_id"),
     "exposure_checkpoints": ("sequence,digest", "sequence"),
+    "market_versions": ("version,instrument,revision,manifest", "version"),
 }
 
 
@@ -24,7 +25,7 @@ def locked():
     """Hold all persistent application tables against changes for one stopped snapshot."""
     with maintenance.administrator() as db, db.transaction() as transaction:
         db.execute(
-            "LOCK TABLE diagnostics, exposure_events, exposure_checkpoints, schema_history "
+            "LOCK TABLE diagnostics, exposure_events, exposure_checkpoints, market_versions, schema_history "
             "IN SHARE MODE NOWAIT"
         )
         schema.version(db, current=True)

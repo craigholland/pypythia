@@ -60,6 +60,18 @@ class Month:
     quality: Quality
     _csv: bytes = field(repr=False)
     _duplicate_offsets: frozenset[int] = field(repr=False)
+    # Hold the original frozen evidence by reference. A modified copy must
+    # go through validation again, even if the decoded price digest matches.
+    _validated: tuple[Quality, frozenset[int]] = field(repr=False)
+
+    def verify_snapshot(self) -> None:
+        """Require the original ZIP evidence, quality, duplicate locations and CSV bytes."""
+        if (
+            (self.quality, self._duplicate_offsets) != self._validated
+            or hashlib.sha256(self._csv).hexdigest() != self.quality.csv_sha256
+            or len(self._duplicate_offsets) != self.quality.coverage.identical_duplicates
+        ):
+            raise ValueError("Changed source snapshot")
 
     def rows(self, first_sequence: int) -> Iterator[Quote]:
         """Stream original rows with contiguous positions assigned by manifest file order."""
@@ -209,7 +221,7 @@ def _validate(
         timestamp_reversals=backward,
         coverage=coverage,
     )
-    return Month(quality, data, duplicates)
+    return Month(quality, data, duplicates, (quality, duplicates))
 
 
 def _payload(archive: bytes, instrument: str, month: str) -> bytes | None:

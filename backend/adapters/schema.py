@@ -17,6 +17,7 @@ STEPS = (
     ALTER TABLE diagnostics ALTER COLUMN caller_scope SET NOT NULL;
     """,
     Path(__file__).with_name("exposure.sql").read_text(encoding="utf8"),
+    Path(__file__).with_name("market_catalog.sql").read_text(encoding="utf8"),
 )
 
 

@@ -1,0 +1,223 @@
+"""Stage a complete synthetic market version before exposing it in the local catalog."""
+
+import hashlib
+import json
+import os
+import re
+import stat
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from backend.adapters import maintenance, market_catalog
+from backend.adapters.backup_files import ordinary
+from backend.adapters.market_parquet import SCHEMAS, WRITER, partitions
+from backend.domain.exposure import Period
+from backend.domain.market_bars import PERIOD_IDS, CompletedBars, Publication, micros, scaled
+from backend.domain.market_quotes import IMPORTER, Finding, Gap, Quality, Quarantine, SideOrder
+from backend.domain.market_time import AVAILABILITY_RULE, SOURCE_ZONE, FxCalendar
+from backend.market_data.histdata import Month
+
+
+@dataclass(frozen=True)
+class Absence:
+    """A surveyed missing month or one specifically approved, verified source defect."""
+
+    month: str
+    defect: Quarantine | None = None
+    approval: str = ""
+    evidence_sha256: str = ""
+
+    def __post_init__(self):
+        """Never turn ambiguity, malformed approval or importer failure into an exclusion."""
+        if self.defect is None:
+            if self.approval or self.evidence_sha256:
+                raise ValueError("Missing month cannot carry an exclusion")
+        elif (
+            self.defect.finding != Finding.VENDOR_DEFECT
+            or not self.defect.reason.strip()
+            or not re.fullmatch("[0-9a-f]{64}", self.defect.source_sha256 or "")
+            or not re.fullmatch("[0-9a-f]{64}", self.evidence_sha256)
+            or not self.approval.strip()
+        ):
+            raise ValueError("Expected approved exclusion of a verified source defect")
+
+
+def _bounds(month: str) -> tuple[int, int]:
+    """Use source months, not session-local or UTC dates, to determine completeness."""
+    if not re.fullmatch("[0-9]{6}", month):
+        raise ValueError("Invalid source month")
+    start = datetime.strptime(month, "%Y%m").replace(tzinfo=SOURCE_ZONE)
+    end = (start + timedelta(days=32)).replace(day=1)
+    return micros(start.astimezone(UTC)), micros(end.astimezone(UTC))
+
+
+def _encode(value):
+    """Keep clock evidence in exact microseconds."""
+    if isinstance(value, datetime):
+        return micros(value)
+    if isinstance(value, timedelta):
+        return value // timedelta(microseconds=1)
+    raise TypeError("Unsupported market metadata")
+
+
+def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, append) -> None:
+    """Check the C2 ordered digest while persisting every original observation."""
+    quality = month.quality
+    month.verify_snapshot()
+    decoded = hashlib.sha256()
+    count = 0
+    duplicates = 0
+    for q in month.rows(first):
+        count += 1
+        duplicates += int(q.exact_duplicate)
+        if (
+            q.row_number != count
+            or q.raw_timestamp[:6] != quality.month
+            or q.position.sequence != first + count - 1
+            or q.source_sha256 != quality.source_sha256
+        ):
+            raise ValueError("Changed source ordering")
+        at = micros(q.position.available_at)
+        period = plan.classify(at)
+        left, right = (q.bid, q.ask) if quality.order == SideOrder.BID_FIRST else (q.ask, q.bid)
+        decoded.update(
+            f"{count},{q.raw_timestamp},{left:f},{right:f},{q.source_volume:f}\n".encode("ascii")
+        )
+        bid, ask = scaled(q.bid, plan.price_scale), scaled(q.ask, plan.price_scale)
+        if ask < bid:
+            raise ValueError("Negative spread")
+        append(
+            period,
+            "ticks",
+            dict(
+                available_us=at,
+                source_sequence=q.position.sequence,
+                bid=bid,
+                ask=ask,
+                volume=format(q.source_volume, "f"),
+                source_sha256=q.source_sha256,
+                source_row=count,
+                raw_timestamp=q.raw_timestamp,
+                fractional_digits=q.fractional_digits,
+                exact_duplicate=q.exact_duplicate,
+            ),
+            at,
+            at + 1,
+        )
+        bars.observe(q, period, bid, ask)
+    decoded.update(quality.order.value.encode("ascii"))
+    if (
+        not count
+        or count != quality.rows
+        or duplicates != quality.coverage.identical_duplicates
+        or decoded.hexdigest() != quality.decoded_sha256
+    ):
+        raise ValueError("Changed decoded rows")
+
+
+def _build(
+    stage: Path, plan: Publication, calendar: FxCalendar, sources: Iterable[Month | Absence]
+) -> bytes:
+    """Consume months in manifest order and hold incomplete calendar bars across files."""
+    months: list[dict] = []
+    files: list[dict] = []
+    holes: list[Period] = []
+    previous: Quality | None = None
+    through = None
+    sequence = 0
+    for item in sources:
+        if not isinstance(item, (Month, Absence)):
+            raise ValueError("Unresolved input blocks publication")
+        name = item.quality.month if isinstance(item, Month) else item.month
+        start, end = _bounds(name)
+        if through is None:
+            bars = CompletedBars(plan, calendar, start)
+        elif start != through:
+            raise ValueError("Account explicitly for every month in source order")
+        through = end
+        with partitions(stage, name, files) as append:
+            if isinstance(item, Absence):
+                disposition = "approved-exclusion" if item.defect else "missing"
+                months.append(
+                    dict(**asdict(item), disposition=disposition, start_us=start, end_us=end)
+                )
+                holes.append(Period(start, end))
+            else:
+                q = item.quality
+                if (
+                    q.instrument != plan.instrument
+                    or q.calendar != calendar.identity
+                    or q.availability != AVAILABILITY_RULE
+                    or q.importer != IMPORTER
+                    or not re.fullmatch("[a-f0-9]{64}", q.source_sha256)
+                    or not re.fullmatch("[a-f0-9]{64}", q.csv_sha256)
+                ):
+                    raise ValueError("Wrong source or time interpretation")
+                gap: Gap | None = previous.gap_to(q, calendar) if previous else None
+                gaps = list(q.coverage.gaps)
+                if gap:
+                    gaps.append(gap)
+                holes.extend(
+                    Period(micros(g.before), micros(g.after)) for g in gaps if g.unexplained
+                )
+                _stream(item, plan, sequence, bars, append)
+                months.append(
+                    dict(
+                        month=name,
+                        start_us=start,
+                        end_us=end,
+                        disposition="imported",
+                        first_sequence=sequence,
+                        quality=asdict(q),
+                        prior_gap=asdict(gap) if gap else None,
+                    )
+                )
+                sequence += q.rows
+                previous = q
+            for period, row in bars.finish(end, holes):
+                append(period, "bars", row, row["start_us"], row["end_us"])
+        holes = [gap for gap in holes if gap.end_us > end - 7 * 86400_000_000]
+    if not sequence:
+        raise ValueError("No observations to publish")
+    manifest = dict(
+        kind="synthetic-fx",
+        schema=1,
+        writer=WRITER,
+        importer=IMPORTER,
+        calendar=calendar.identity,
+        availability=AVAILABILITY_RULE,
+        instrument=plan.instrument,
+        price_scale=plan.price_scale,
+        revision=plan.revision,
+        periods={key: asdict(p) for key, p in zip(PERIOD_IDS, plan.periods, strict=True)},
+        columns={key: value.names for key, value in SCHEMAS.items()},
+        rows=sequence,
+        months=months,
+        files=files,
+    )
+    return json.dumps(manifest, sort_keys=True, separators=(",", ":"), default=_encode).encode()
+
+
+def publish(plan: Publication, calendar: FxCalendar, sources: Iterable[Month | Absence]) -> str:
+    """Publish one verified synthetic version without changing the active diagnostic fixture.
+
+    A failure leaves at most a private staging tree or an unregistered immutable
+    directory. Retry the identical inputs after an uncertain commit. Catalog
+    readers see a version only when all files verify and registration commits.
+    """
+    with maintenance.catalog_write() as storage:
+        staging = storage.datasets / "Staging"
+        ordinary(staging, directory=True)
+        stage = staging / ("market-" + uuid4().hex)
+        stage.mkdir()
+        raw = _build(stage, plan, calendar, sources)
+        manifest = stage / "manifest.json"
+        with manifest.open("xb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        manifest.chmod(stat.S_IREAD)
+        return market_catalog.register(storage.datasets, stage, raw)
