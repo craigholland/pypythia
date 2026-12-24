@@ -102,6 +102,8 @@ export function useCatalog(s: Observation, section?: Section) {
   const entries = useMemo(() => data?.flatMap((p) => p.entries) ?? [], [data]);
   return {
     launch,
+    visible: section === "Markets",
+    view: s.subscription ?? 0,
     id: launch + "/" + revision,
     refresh: () => update((n) => n + 1),
     entries,
@@ -126,32 +128,40 @@ export function inspect(
   };
 }
 
-export function snapshot(
+export type Cursor = BarRead[number]["cursor"];
+export type Ticket = { view: number; order: number };
+
+export async function snapshot(
   { launch, policyRevision }: CatalogState,
   { key, priceScale }: Entry,
   range: Entry["development"],
   frames: Clock[],
+  cursor: Cursor,
+  advanceOneQuote: boolean,
+  ticket: Ticket,
 ) {
-  return async () => {
-    const request = {
-      page: page(),
-      query: {
-        key,
-        range,
-        policyRevision,
-        timeframes: frames.map((c) => clocks[c]),
-        cursor: {
-          availableUtcUs: String(BigInt(range.endUtcUs) - 1n),
-          sourceSequence: "18446744073709551615",
-        },
-        advanceOneQuote: false,
-      },
-    };
-    const pages = parseBarRead(request, await read(launch, "bars", request));
-    if (pages[0].priceScale !== priceScale || priceScale > 18)
-      throw new Error("Invalid precision");
-    return pages;
+  const request = {
+    page: page(),
+    query: {
+      key,
+      range,
+      policyRevision,
+      timeframes: frames.map((c) => clocks[c]),
+      cursor,
+      advanceOneQuote,
+    },
   };
+  const pages = parseBarRead(
+    request,
+    await invoke<unknown>("market_read", {
+      launch,
+      ticket,
+      selection: { kind: "bars", request },
+    }),
+  );
+  if (pages[0].priceScale !== priceScale || priceScale > 18)
+    throw new Error("Invalid precision");
+  return pages;
 }
 
 // Exact UTC editing. Date is only used for whole seconds.

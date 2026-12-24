@@ -27,15 +27,16 @@ const other = { ...entry, key: { ...entry.key, version: "synthetic-v2" } };
 const launch = running.launch;
 const select = vi.fn();
 
-function Window({ id = launch }) {
+function Window({ id = launch, visible = true, subscription = 77 }) {
   const state = useCatalog(
     {
       ...running,
       receivedAt: 0n,
+      subscription,
       launch: id,
       features: ["diagnostic", "market_snapshot_v1"],
     },
-    "Markets",
+    visible ? "Markets" : "Overview",
   );
   return (
     <>
@@ -85,20 +86,20 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   document.body.append(view);
   root = createRoot(view);
-  invoke
-    .mockReset()
-    .mockImplementation((_, { selection: { kind, request } }) => {
-      if (kind === "catalog") return list(request.page);
-      if (kind === "bars") return reply(request);
-      return [
-        {
-          key: request.key,
-          range: request.range,
-          page: { ...catalog.response.page, request: request.page },
-          months: [{ range: request.range, disposition: "APPROVED_EXCLUSION" }],
-        },
-      ];
-    });
+  invoke.mockReset().mockImplementation((command, args) => {
+    if (command === "cancel_bars") return Promise.resolve();
+    const { kind, request } = args.selection;
+    if (kind === "catalog") return list(request.page);
+    if (kind === "bars") return reply(request);
+    return [
+      {
+        key: request.key,
+        range: request.range,
+        page: { ...catalog.response.page, request: request.page },
+        months: [{ range: request.range, disposition: "APPROVED_EXCLUSION" }],
+      },
+    ];
+  });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -106,11 +107,11 @@ afterEach(async () => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
-async function mount(id = launch) {
+async function mount(id = launch, visible = true) {
   await act(async () =>
     root.render(
       <StrictMode>
-        <Window id={id} />
+        <Window id={id} visible={visible} />
       </StrictMode>,
     ),
   );
@@ -295,4 +296,180 @@ test("UTC editing rejects calendar rollover and retains signed microseconds", ()
   expect(instant("2024-02-30 03:00:00")).toBeUndefined();
   for (const us of ["-1", "0", "1704664800000001", "1704664800123000"])
     expect(instant(utc(us))).toBe(us);
+});
+
+const action = (label: string) =>
+  act(async () => {
+    const button = Array.from(
+      view.querySelectorAll<HTMLButtonElement>(".transport button"),
+    ).find((b) => b.textContent === label);
+    expect(button?.disabled).toBe(false);
+    button!.click();
+  });
+const position = () =>
+  Array.from(
+    view.querySelectorAll<HTMLInputElement>(".transport input"),
+    (i) => i.value,
+  );
+const where = () => view.querySelector<HTMLElement>(".charts")!.dataset.request;
+function stepped(request: Request) {
+  const response = reply(request);
+  const cursor = request.query.cursor;
+  response[0].cursor = {
+    ...cursor,
+    sourceSequence: String(BigInt(cursor.sourceSequence) + 1n),
+  };
+  return response;
+}
+
+test("one exact seek, tied steps, atomic six-clock updates and exhaustion without rewind", async () => {
+  await mount();
+  await pick();
+  const [time, seq] =
+    view.querySelectorAll<HTMLInputElement>(".transport input");
+  await change(time, "2024-01-08 10:00:00.000001");
+  await change(seq, "18446744073709551616");
+  expect(
+    view.querySelector<HTMLButtonElement>(".transport button:nth-of-type(4)")!
+      .disabled,
+  ).toBe(true);
+  await change(seq, "9007199254740994");
+  await action("Seek");
+  expect(position()).toEqual([
+    "2024-01-08 10:00:00.000001",
+    "9007199254740994",
+  ]);
+  const canvases = charts.mock.calls.length;
+  for (const value of ["9007199254740995", "9007199254740996"]) {
+    const before = where();
+    invoke.mockImplementationOnce((_, a) => stepped(a.selection.request));
+    await action("Step");
+    const request = invoke.mock.calls.at(-1)![1].selection.request;
+    expect(request.query.advanceOneQuote).toBe(true);
+    expect(request.query.cursor.sourceSequence).toBe(
+      String(BigInt(value) - 1n),
+    );
+    expect(position()).toEqual(["2024-01-08 10:00:00.000001", value]);
+    expect(where()).toBe(request.page.requestId);
+    expect(where()).not.toBe(before);
+    expect(view.querySelectorAll(".quote")).toHaveLength(6);
+    expect(charts).toHaveBeenCalledTimes(canvases);
+  }
+  invoke.mockRejectedValueOnce("unavailable");
+  await action("Step");
+  expect(position()[1]).toBe("9007199254740996");
+  expect(text()).toContain("Next quote unavailable");
+  expect(view.querySelector(".quote")).toBeNull();
+});
+
+test("paused, hidden and superseded steps cancel the exact ticket and ignore late completion", async () => {
+  await mount();
+  await pick();
+  await click(load);
+  const input = view.querySelectorAll<HTMLInputElement>(".transport input")[1];
+  await change(input, "9007199254740995");
+  await action("Seek");
+  const start = where();
+  for (const reason of ["hide", "pause", "seek"]) {
+    const pending = deferred();
+    invoke.mockReturnValueOnce(pending.promise);
+    await action("Play");
+    const { ticket, selection } = invoke.mock.calls.at(-1)![1];
+    expect(ticket.view).toBe(77);
+    if (reason === "hide") {
+      await mount(launch, false);
+      await mount();
+    } else if (reason === "pause") await action("Pause");
+    else {
+      await change(input, "9007199254740994");
+      await action("Seek");
+    }
+    expect(invoke).toHaveBeenCalledWith("cancel_bars", { ticket });
+    await act(async () => pending.resolve(stepped(selection.request)));
+    expect(position()[1]).toBe(
+      reason === "seek" ? "9007199254740994" : "9007199254740995",
+    );
+    expect(where() === start).toBe(reason !== "seek");
+    expect(view.querySelector(".transport output")?.textContent).toBe("Paused");
+  }
+});
+
+test("play waits for a complete response before advancing the returned cursor", async () => {
+  await mount();
+  await pick();
+  await click(load);
+  await change(
+    view.querySelectorAll<HTMLInputElement>(".transport input")[1],
+    "9007199254740994",
+  );
+  await action("Seek");
+  vi.useFakeTimers();
+  try {
+    const pending = deferred();
+    invoke.mockReturnValueOnce(pending.promise);
+    await action("Play");
+    const calls = invoke.mock.calls.length;
+    const request = invoke.mock.calls.at(-1)![1].selection.request;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(invoke.mock.calls.length).toBe(calls);
+    invoke.mockImplementationOnce((_, a) => stepped(a.selection.request));
+    await act(async () => pending.resolve(stepped(request)));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30);
+    });
+    expect(
+      invoke.mock.calls.at(-1)![1].selection.request.query.cursor
+        .sourceSequence,
+    ).toBe("9007199254740995");
+    await action("Pause");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(invoke.mock.calls.length).toBe(calls + 1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
+test("load the inclusive opening position before the first strictly forward step", async () => {
+  await mount();
+  await pick();
+  const step = view.querySelector<HTMLButtonElement>(
+    ".transport button:nth-of-type(3)",
+  )!;
+  expect(step.disabled).toBe(true);
+  expect(view.querySelector(".transport output")?.textContent).toContain(
+    "Play",
+  );
+  invoke.mockImplementationOnce((_, a) => {
+    const pages = structuredClone(reply(a.selection.request));
+    for (const line of pages[0].series) {
+      line.gaps = [];
+      line.coverage = "OBSERVED";
+      line.bars[0].available = pages[0].cursor;
+    }
+    return pages;
+  });
+  await action("From start");
+  const first = invoke.mock.calls.at(-1)![1].selection.request.query;
+  expect(first.advanceOneQuote).toBe(false);
+  expect(first.cursor).toEqual({
+    availableUtcUs: entry.development.startUtcUs,
+    sourceSequence: "0",
+  });
+  expect(view.querySelectorAll(".quote")).toHaveLength(6);
+  expect(step.disabled).toBe(false);
+  await action("Step");
+  expect(invoke.mock.calls.at(-1)![1].selection.request.query).toMatchObject({
+    cursor: first.cursor,
+    advanceOneQuote: true,
+  });
 });

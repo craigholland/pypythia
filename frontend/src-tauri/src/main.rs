@@ -146,6 +146,7 @@ fn main() {
             subscribe,
             unsubscribe,
             runtime::market::market_read,
+            runtime::market::cancel_bars,
             operate,
             mounted
         ])

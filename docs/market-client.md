@@ -46,6 +46,35 @@ The [selected chart library](chart-trial.md) loads locally with the logo
 disabled. Find credit, a link and bundled notices under **Settings → About →
 Third-party notices**. No external request is needed to view charts.
 
+## Replay in Markets
+
+Each Markets window has one position for its selected version. All six charts
+use the same inclusive availability time and source sequence. This is a
+session control. The desktop does not save it in a layout or user profile.
+
+- **From start** reads the range start at sequence zero, including the first
+  observation if it falls there. **Play** from a new selection does the same,
+  then advances one eligible quote at a time, at most ten per second. A slow
+  read slows playback. There is no catch-up queue.
+- **Pause** stops that window at its last completed position. Leaving Markets
+  also pauses it. Return and press **Play** to resume. The other window keeps
+  its own position, side and zoom.
+- **Step** becomes available after loading a position. It asks the service
+  for the next eligible quote, including tied and duplicate rows in source
+  order. The time may stay the same while the sequence changes.
+- Type a UTC time inside the range and a decimal sequence from zero through
+  `18446744073709551615`, then choose **Seek**. The maximum includes every
+  tie at that instant. Editing pauses playback. **Cancel edit** returns to the
+  displayed position. **Load snapshot** goes to the last included instant.
+- An interval change requests the same position on the selected clocks.
+  A version or range change starts a new selection. If the service reports
+  that the next quote is unavailable, the range may be exhausted or the
+  version may have gone away. The charts clear and the last position stays
+  visible. Check the selection and seek explicitly or refresh the catalog.
+
+See the [synthetic two-window rehearsal](market-replay-trial.md) for the
+timing method and release handoff.
+
 ## CLI
 
 Run against an already running backend. Each successful command prints
@@ -118,6 +147,13 @@ pages to a visible chart. The desktop command checks the attached window
 and observed launch before and after each logical read. Discard late results
 on selection changes. The shared native observer owns runtime startup.
 
+Every chart request includes a ticket with the current native subscription
+ID and a strictly increasing order within that WebView. Rust drops a pending
+read when a newer ticket, explicit cancellation or detach supersedes it.
+The order survives a completed or cancelled read. A delayed invocation
+cannot displace its replacement. The WebView also checks ticket identity
+before publishing a complete result. Catalog and quality reads are separate.
+
 Market values use camelCase keys, symbolic enum names and Base64 tokens,
 matching the [published examples](https://github.com/craigholland/pypythia-grpc/blob/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/contracts/fixtures/market-reads.json).
 All 64-bit fields cross IPC as canonical decimal strings. Compare them with
@@ -137,6 +173,8 @@ the same examples and malformed variants. The live suite runs the
 `market_contract` test example against isolated authenticated TLS peers.
 It checks a missing capability, an unimplemented method, a repeated step,
 cross-page consistency, refusal and continued use of the workspace.
-The [live client test](../tests/test_live_market_clients.py) publishes two
-versions from a synthetic ZIP. It exercises the CLI, two hidden WebViews
-and direct RPC refusals with the simulated backup target disconnected.
+The [live client test](../tests/test_live_market_clients.py) publishes three
+versions from two synthetic ZIPs. It exercises tied steps, playback, pause
+on navigation, another window's zoom, and earlier chart labels after a
+later price and gap change. It also checks CLI and direct RPC refusals with
+the simulated backup target disconnected.

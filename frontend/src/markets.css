@@ -46,12 +46,13 @@
   margin: 0.2rem 0 0.55rem;
 }
 .board.snapshots {
-  grid-template-areas: "tools" "range" "charts";
+  grid-template-areas: "tools" "range" "charts" "transport";
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto auto 1fr auto;
   min-height: 36rem;
 }
 .dataset-picker,
+.transport,
 .snapshot-form,
 .quality {
   background: var(--panel);
@@ -70,6 +71,28 @@
 }
 .snapshot-form {
   grid-area: range;
+}
+.transport {
+  grid-area: transport;
+}
+.transport button {
+  border: 1px solid var(--line);
+  padding: 0.4rem 0.7rem;
+}
+.transport output {
+  color: var(--soft);
+  font-size: 0.85rem;
+  align-self: center;
+}
+.focused .board.snapshots {
+  display: grid;
+  grid-template-rows: 0 0 1fr auto;
+}
+.focused .transport {
+  padding-right: 8rem;
+}
+.focused .snapshots .charts {
+  height: auto;
 }
 .quality label,
 .snapshots label {

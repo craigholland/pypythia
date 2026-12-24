@@ -4,6 +4,7 @@ import { parseRuntimeSnapshot, receiptTime, type Snapshot } from "./health";
 import { parseInbox, type Inbox } from "./notifications";
 
 export type Observation = (Snapshot | { state: "connecting"; reason: null }) & {
+  subscription?: number;
   receivedAt: bigint;
   inbox?: Inbox;
 };
@@ -28,7 +29,11 @@ export function useRuntime(): Observation {
       } catch (error) {
         snapshot = { state: "unavailable", reason: String(error) };
       }
-      set({ ...snapshot, receivedAt: receiptTime(value) });
+      set({
+        ...snapshot,
+        receivedAt: receiptTime(value),
+        subscription: updates.id,
+      });
       if (first) {
         first = false;
         void invoke("mounted", { snapshot }).catch(console.error);

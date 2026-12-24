@@ -22,6 +22,7 @@ struct Connection {
     acting: bool,
     latest: Option<Value>,
     views: HashMap<String, Channel<Value>>,
+    reads: HashMap<String, market::WindowRead>,
 }
 
 impl Connection {
@@ -42,6 +43,14 @@ impl Connection {
         }
         self.views
             .retain(|_, channel| channel.send(snapshot.clone()).is_ok());
+        self.reads.retain(|label, _| {
+            self.views.contains_key(label)
+                && snapshot["state"] == "running"
+                && self
+                    .latest
+                    .as_ref()
+                    .is_some_and(|s| s["launch"] == snapshot["launch"])
+        });
         self.latest = Some(snapshot);
     }
 }
@@ -123,6 +132,7 @@ impl Runtime {
         if let (Some(feed), Some(channel)) = (&state.feed, notifications) {
             let _ = feed.send(Message::Attach(label.to_owned(), updates.id(), channel));
         }
+        state.reads.remove(label);
         state.views.insert(label.to_owned(), updates);
         Ok(())
     }
@@ -134,6 +144,7 @@ impl Runtime {
         }
         if id.is_none() || state.views.get(label).map(Channel::id) == id {
             state.views.remove(label);
+            state.reads.remove(label);
         }
     }
 
@@ -142,6 +153,7 @@ impl Runtime {
         let mut connection = self.connection.lock().unwrap();
         connection.feed = None;
         connection.views.clear();
+        connection.reads.clear();
     }
 
     #[cfg(debug_assertions)]
