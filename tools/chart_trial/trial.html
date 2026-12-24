@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Offline chart trial</title>
+<style>
+  * { box-sizing: border-box }
+  body { background: #101722; color: #e2e8f0; font: 16px "Segoe UI", sans-serif; margin: 0;
+    padding: 16px; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; gap: 14px }
+  header, footer, h2 { display: flex; align-items: center; gap: 12px }
+  header strong { font-size: 20px; margin-right: auto }
+  button { background: #233143; border: none; color: inherit; font: inherit; border-radius: 5px; padding: 5px 16px }
+  button[aria-pressed=true] { background: #59d4c5; color: #101722 }
+  main { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); grid-template-rows: repeat(2,minmax(0,1fr)); gap: 12px }
+  section { background: #162130; display: grid; grid-template-rows: auto 1fr; border-radius: 8px; overflow: hidden }
+  h2 { padding: 12px; font-size: 16px; margin: 0 }
+  small, footer, a { color: #b7c8d9 }
+  small { margin-right: auto; font-weight: 400 }
+  output, code { font-variant-numeric: tabular-nums; color: #59d4c5 }
+  footer { font-size: 14px; justify-content: space-between }
+  .plot { position: relative; min-height: 0 }
+  .chart { position: absolute; inset: 0 }
+  .gap { position: absolute; top: 0; bottom: 26px; border-left: 2px dashed #f4bf69;
+    background: #f4bf691f; color: #f4bf69; padding-left: 4px; pointer-events: none }
+</style>
+<header>
+  <strong>EUR/USD &nbsp; / &nbsp; Synthetic replay</strong>
+  <output></output>
+  <button>Bid</button><button>Ask</button><button>Spread</button>
+</header>
+<main></main>
+<footer><span>UTC · Six clocks · Dashed marker denotes a known gap</span><span id="credit"></span></footer>
+<script>
+  function fail(reason) { document.title = "failed " + String(reason).slice(0,180); }
+  window.onerror = message => fail(message);
+  window.onunhandledrejection = e => fail(e.reason);
+  window.onsecuritypolicyviolation = e => fail(e.blockedURI);
+  const fixture = /*DATA*/;
+  const hiddenTrial = /*HIDDEN*/;
+</script>
+<script>/*LIBRARY*/</script>
+<script>/*CODE*/</script>
+</html>
