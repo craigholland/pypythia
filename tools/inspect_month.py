@@ -9,7 +9,7 @@ from backend.adapters.market_calendar import load_fx_calendar
 from backend.domain.exposure import Period
 from backend.domain.market_quotes import Finding, Quarantine
 from backend.domain.market_time import SourceClock
-from backend.market_data.corrections import load_ledger
+from backend.market_data.corrections import load_ledger, load_sides
 from backend.market_data.histdata import read_month
 
 
@@ -31,9 +31,10 @@ def main(args: list[str]) -> int:
         return 2
     try:
         ledger = load_ledger(Path(args[2])) if len(args) == 3 else ()
+        sides = load_sides(Path(args[2])) if len(args) == 3 else ()
         calendar = load_fx_calendar()
         clock = SourceClock(calendar.new_york, development)
-        result = read_month(Path(args[0]), calendar, ledger=ledger, clock=clock)
+        result = read_month(Path(args[0]), calendar, ledger=ledger, sides=sides, clock=clock)
         if isinstance(result, Quarantine):
             print(json.dumps(asdict(result), sort_keys=True))
             return 1

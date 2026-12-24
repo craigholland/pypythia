@@ -13,7 +13,14 @@ from backend.domain.market_access import ReadPolicy
 from backend.domain.market_bars import Publication
 from backend.domain.market_quotes import Quarantine
 from backend.domain.market_time import SourceClock
-from backend.market_data.corrections import Correction, load_ledger, select
+from backend.market_data.corrections import (
+    Correction,
+    SideReview,
+    load_ledger,
+    load_sides,
+    select,
+    select_side,
+)
 from backend.market_data.histdata import read_month
 from backend.market_publication import (
     Absence,
@@ -46,6 +53,7 @@ class _Task:
     begin: int
     first: int
     changes: tuple[Correction, ...]
+    sides: tuple[SideReview, ...]
 
 
 def _schedule(
@@ -54,6 +62,7 @@ def _schedule(
     sources: Sequence[SurveyedMonth | Absence],
     clock: SourceClock,
     ledger: tuple[Correction, ...] = (),
+    sides: tuple[SideReview, ...] = (),
 ) -> list[_Task]:
     """Check all names and reserve disjoint sequences before starting any writers."""
     tasks = []
@@ -66,17 +75,17 @@ def _schedule(
         elif through != start:
             raise ValueError("Account for every source month exactly once in order")
         through = end
-        changes = select(
-            ledger,
-            plan.instrument,
-            source.month,
-            source.sha256 if isinstance(source, SurveyedMonth) else "",
-        )
-        if changes and (
-            isinstance(source, Absence) or source.exclusion or changes[-1].row > source.rows
+        digest = source.sha256 if isinstance(source, SurveyedMonth) else ""
+        changes = select(ledger, plan.instrument, source.month, digest)
+        layout = select_side(sides, plan.instrument, source.month, digest)
+        if (changes or layout) and (
+            isinstance(source, Absence)
+            or source.exclusion
+            or (changes and changes[-1].row > source.rows)
+            or (layout and layout.rows != source.rows)
         ):
             raise InvalidReview
-        tasks.append(_Task(stage, plan, source, begin, first, changes))
+        tasks.append(_Task(stage, plan, source, begin, first, changes, (layout,) if layout else ()))
         if isinstance(source, Absence):
             if source.defect:
                 raise ValueError("An excluded ZIP must be checked against its survey")
@@ -110,7 +119,7 @@ def _write(task: _Task) -> StagedMonth | Absence:
         return source
     calendar = load_fx_calendar()
     clock = SourceClock(calendar.new_york, task.plan.periods[0])
-    month = read_month(source.path, calendar, ledger=task.changes, clock=clock)
+    month = read_month(source.path, calendar, ledger=task.changes, sides=task.sides, clock=clock)
     if isinstance(month, Quarantine):
         if month.reason == "correction-boundary":
             raise ValueError("Time correction crosses an access boundary")
@@ -178,9 +187,10 @@ def _archive(
         raise ValueError("Expected one to 24 archive writers")
     directory = _review_directory(plan.instrument, sources, patch_dir)
     ledger = load_ledger(directory) if directory is not None else ()
+    sides = load_sides(directory) if directory is not None else ()
     calendar = load_fx_calendar()
     clock = SourceClock(calendar.new_york, plan.periods[0])
-    tasks = _schedule(stage, plan, sources, clock, ledger)
+    tasks = _schedule(stage, plan, sources, clock, ledger, sides)
     if workers == 1:
         raw = _build(stage, plan, calendar, map(_write, tasks), archive=True)
     else:
@@ -188,7 +198,8 @@ def _archive(
             parts = pool.map(_write, tasks, buffersize=workers * 2)
             raw = _build(stage, plan, calendar, parts, archive=True)
     if directory != _review_directory(plan.instrument, sources, patch_dir) or (
-        directory is not None and load_ledger(directory) != ledger
+        directory is not None
+        and (load_ledger(directory) != ledger or load_sides(directory) != sides)
     ):
         raise InvalidReview
     return raw

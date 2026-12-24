@@ -50,6 +50,8 @@ def forbidden(layer, name, module):
         "datetime.timedelta",
         "decimal.Decimal",
         "backend.domain.market_time.SOURCE_ZONE",
+        "backend.domain.market_quotes.SideOrder",
+        "backend.domain.market_quotes.SideSwitch",
     }:
         return False
     if module == "backend.market_data.histdata" and (

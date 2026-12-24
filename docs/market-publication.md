@@ -39,7 +39,12 @@ Keep paths, approvals, evidence and both clean copies outside Git.
   a specific ledger. An explicit directory or an existing patch directory
   with a missing or unreadable ledger blocks publication. Inventory
   roots without a patch directory retain their previous behavior.
-- [Review decisions](histdata.md#reviewed-corrections) are snapshotted
+- For a [reviewed change of column order](histdata.md#reviewed-column-order),
+  keep the optional `side-order-review.csv` in that same directory.
+  A layout decision applies to one complete development ZIP. It cannot
+  approve a replacement price, a move between periods or a source exclusion.
+  Without a decision, a mixed-order file still blocks publication.
+- Both sets of [review decisions](histdata.md#reviewed-corrections) are snapshotted
   before scheduling. Each worker receives only the applicable approvals.
   The coordinator rechecks them after building the version. An approval
   cannot accompany a missing or excluded month. Keep ledger copies
