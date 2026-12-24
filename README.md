@@ -483,6 +483,8 @@ and tests need no external provider configuration.
   diagnostic submissions, durable replay and status via injected capabilities.
   `backend/workers/host.py` owns the pool and optional provider lifecycle.
 - `backend/market_data/` publishes and verifies the immutable synthetic fixture.
+  Its [monthly HistData adapter](docs/histdata.md) validates a synthetic ZIP
+  and reports quality without starting the runtime or publishing rows.
   `backend/domain/` defines [FX time and replay rules](docs/market-time.md)
   alongside diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.
