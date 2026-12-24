@@ -59,3 +59,11 @@ class CancelledRead(RuntimeError):
 
 class NoNextQuote(RuntimeError):
     """The authorized query has no position strictly after the cursor."""
+
+
+class InvalidReview(ValueError):
+    """An import correction could not be verified against the reviewed input."""
+
+    def __init__(self) -> None:
+        """Keep private paths, values and reference metadata out of diagnostics."""
+        super().__init__("Invalid correction review")

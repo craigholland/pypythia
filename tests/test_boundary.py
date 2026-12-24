@@ -35,6 +35,19 @@ def forbidden(layer, name, module):
     root = name.split(".")[0]
     if root == "pythia_core":
         return True
+    if (
+        module in {"backend.market_data.histdata", "backend.market_data.corrections"}
+        and name == "backend.domain.errors.InvalidReview"
+    ):
+        return False
+    if module == "backend.market_data.corrections" and name in {
+        "csv",
+        "dataclasses.dataclass",
+        "datetime.datetime",
+        "decimal.Decimal",
+        "backend.domain.market_time.SOURCE_ZONE",
+    }:
+        return False
     if module == "backend.market_data.histdata" and (
         name.startswith(("backend.domain.market_quotes.", "backend.domain.market_time."))
         or name

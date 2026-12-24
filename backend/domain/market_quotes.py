@@ -115,6 +115,16 @@ class Coverage:
 
 
 @dataclass(frozen=True)
+class AppliedCorrection:
+    """Price-free provenance included in the identity of corrected datasets."""
+
+    row: int
+    review_sha256: str
+    prices: bool
+    timestamp: bool
+
+
+@dataclass(frozen=True)
 class Quality:
     """Price-free evidence for one verified file and its decoded stream."""
 
@@ -133,6 +143,7 @@ class Quality:
     coverage: Coverage
     importer: str = IMPORTER
     availability: str = AVAILABILITY_RULE
+    corrections: tuple[AppliedCorrection, ...] = ()
 
     def gap_to(self, following: Quality, calendar: FxCalendar) -> Gap | None:
         """Check coverage between ordered files, including entirely missing months."""

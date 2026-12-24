@@ -22,6 +22,21 @@ Reconcile the entire inventory with the source directory before and after
 each run. Include every expected month, including leading missing months.
 Keep paths, approvals, evidence and both clean copies outside Git.
 
+- In a trusted operator inventory arranged as `histdata/PAIR/`, the
+  publisher checks the sibling `histdata/patch/price-review.csv`
+  automatically when the patch directory exists. Keep this directory
+  under operator control. For any layout, supply
+  `publish_archive(plan, sources, patch_dir=review_directory)` to require
+  a specific ledger. An explicit directory or an existing patch directory
+  with a missing or unreadable ledger blocks publication. Inventory
+  roots without a patch directory retain their previous behavior.
+- [Review decisions](histdata.md#reviewed-corrections) are snapshotted
+  before scheduling. Each worker receives only the applicable approvals.
+  The coordinator rechecks them after building the version. An approval
+  cannot accompany a missing or excluded month. Keep ledger copies
+  outside the published version. Only applied decision hashes and
+  price-free metadata enter the manifest. A changed approval creates
+  a new version. Unrelated or unresolved entries leave its bytes unchanged.
 - Use `SurveyedMonth(month, path, sha256, rows)` with the absolute original
   ZIP path, survey digest and expected row count. Pass `Absence(month)`
   only for an independently verified missing file.

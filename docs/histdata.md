@@ -32,10 +32,52 @@ A UTC instant can fall in the following month. Keep the original stamp.
 Report whole seconds when all fractions are zero and millisecond precision
 when any fraction is nonzero. Bare seconds retain zero fractional digits.
 
-The first unequal pair establishes the file order. Every other unequal
+The first unequal pair without a price correction establishes the file
+order. Every other uncorrected unequal
 pair must agree. Equal sides are valid in either order. All-equal,
 mixed-order, malformed and empty files block the entire handoff. No
-row-level price swap, timestamp repair, exclusion or gap fill occurs.
+automatic price swap, timestamp repair, exclusion or gap fill occurs.
+
+## Reviewed corrections
+
+The archive operator can use a private, trusted `patch/price-review.csv`.
+For a standalone inspection, supply the directory explicitly. An isolated
+ZIP has no authority to select its own review ledger.
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.inspect_month $syntheticZip --patch-dir $reviewDirectory
+```
+
+Use UTF-8 CSV with this header in order. The importer reads only this
+file and never follows a reference or a URL.
+
+```text
+pair,source_sha256,csv_row,raw_stamp,raw_first,raw_second,reason,context_file,context_locator,forexite_low_at_plus5,forexite_high_at_plus5,status,verified_bid,verified_ask,verified_stamp_utc,evidence_url,evidence_locator,reviewer
+```
+
+- Only the operator records an Owner-approved decision as `approved`.
+  A reviewer, reason, HTTP(S) evidence URL and locator must identify
+  evidence for that exact observation. Access to write this file is
+  trusted. The importer checks the record, not the outside evidence.
+  `unresolved`, `provisional` and `rejected` entries have no effect.
+- Identify the six-letter pair, original lowercase ZIP SHA-256, one-based
+  CSV row, exact source timestamp and both original price strings in
+  file order, trimming only surrounding ASCII spaces. Keep one entry per
+  ZIP digest and row. Identical observations need separate decisions.
+- Supply a complete pair of positive decimal prices in bid, ask order
+  with bid at most ask, an effective UTC timestamp, or both. A time must
+  use `YYYY-MM-DDTHH:MM:SS[.fff]Z`, fit the source precision and stay
+  within its source month and assigned evaluation period. Volume, raw
+  time, original duplicate identity and sequence remain unchanged.
+- Never substitute outside minute extrema, a same-second observation,
+  a proposed order, or an unmatched list for approval. Unknown statuses,
+  duplicate identities, stale decisions and missing required fields
+  block the operation. Normal quarantine rules still apply to the
+  resulting month. Repairing one row grants no exclusion for another.
+
+In Python, use `load_ledger(directory)` from
+`backend.market_data.corrections` and pass the snapshot as `ledger=`
+to `read_month`. Keep an immutable copy of the reviewed ledger for retries.
 
 ## Handoff to publication
 
@@ -69,6 +111,13 @@ first and second decimal in **source column order**, and volume with commas.
 Use fixed-point decimal formatting preserving scale, then one LF. Finally
 append `bid-first` or `ask-first` without a newline. File compression, line
 endings and manifest sequence offsets have no effect on this digest.
+
+For approved prices the decoded line uses verified bid then ask. For
+approved times it uses the effective source wall time in Python ISO
+format. The manifest retains each applied row number, which fields
+changed, and the SHA-256 of the complete approved CSV record encoded
+with Python's `json.dumps(record, sort_keys=True)` in UTF-8.
+Original ZIP and CSV hashes still cover the unchanged bytes.
 
 ## Interpreting coverage
 

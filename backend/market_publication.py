@@ -74,6 +74,7 @@ def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, ap
     """Check the C2 ordered digest while persisting every original observation."""
     quality = month.quality
     month.verify_snapshot()
+    reviews = {c.row: c for c in quality.corrections}
     decoded = hashlib.sha256()
     count = 0
     duplicates = 0
@@ -89,10 +90,19 @@ def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, ap
             raise ValueError("Changed source ordering")
         at = micros(q.position.available_at)
         period = plan.classify(at)
-        left, right = (q.bid, q.ask) if quality.order == SideOrder.BID_FIRST else (q.ask, q.bid)
-        decoded.update(
-            f"{count},{q.raw_timestamp},{left:f},{right:f},{q.source_volume:f}\n".encode("ascii")
-        )
+        change = reviews.get(count)
+        stamp = q.raw_timestamp
+        if change and change.timestamp:
+            original = datetime.fromisoformat(stamp[:15] + ("." + stamp[15:] if stamp[15:] else ""))
+            if (
+                plan.classify(micros(original.replace(tzinfo=SOURCE_ZONE).astimezone(UTC)))
+                != period
+            ):
+                raise ValueError("Time correction crosses an access boundary")
+            stamp = q.position.available_at.astimezone(SOURCE_ZONE).replace(tzinfo=None).isoformat()
+        canonical = quality.order == SideOrder.BID_FIRST or (change and change.prices)
+        left, right = (q.bid, q.ask) if canonical else (q.ask, q.bid)
+        decoded.update(f"{count},{stamp},{left:f},{right:f},{q.source_volume:f}\n".encode("ascii"))
         bid, ask = scaled(q.bid, plan.price_scale), scaled(q.ask, plan.price_scale)
         if ask < bid:
             raise ValueError("Negative spread")
@@ -206,6 +216,10 @@ def _build(
                     bars.extend(item.bars)
                 else:
                     _stream(item, plan, sequence, bars, append)
+                metadata = asdict(q)
+                if not q.corrections:
+                    # Keep every unmodified v1 manifest byte-compatible.
+                    del metadata["corrections"]
                 months.append(
                     dict(
                         month=name,
@@ -213,7 +227,7 @@ def _build(
                         end_us=end,
                         disposition="imported",
                         first_sequence=sequence,
-                        quality=asdict(q),
+                        quality=metadata,
                         prior_gap=asdict(gap) if gap else None,
                     )
                 )
