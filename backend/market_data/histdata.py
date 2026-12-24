@@ -1,0 +1,264 @@
+"""Read one HistData archive into a validated snapshot without extracting or publishing."""
+
+import hashlib
+import re
+import zipfile
+import zlib
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from decimal import Decimal
+from io import BytesIO
+from pathlib import Path
+
+from backend.domain.market_quotes import (
+    Coverage,
+    Finding,
+    Quality,
+    Quarantine,
+    Quote,
+    SideOrder,
+    observation_gap,
+)
+from backend.domain.market_time import FxCalendar, SourceTime, Timeframe
+
+_ARCHIVE = re.compile(r"HISTDATA_COM_ASCII_([A-Z]{6})_T_([0-9]{6})\.zip", re.ASCII | re.I)
+_STAMP = re.compile(rb"[0-9]{8} (?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9](?:[0-9]{3})?")
+_NUMBER = re.compile(rb"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)")
+_MAX_ZIP = 256 * 1024**2
+_MAX_CSV = 512 * 1024**2
+
+
+def _line(raw: bytes) -> bytes:
+    """Remove only an LF or CRLF terminator when comparing original rows."""
+    return raw.removesuffix(b"\r\n") if raw.endswith(b"\r\n") else raw.removesuffix(b"\n")
+
+
+def _fields(line: bytes) -> tuple[str, datetime, Decimal, Decimal, Decimal] | None:
+    """Parse the strict headerless ASCII format without rounding or propagating input."""
+    if len(line) > 256:
+        return None
+    stamp, *tokens = line.split(b",")
+    if len(tokens) != 3 or not _STAMP.fullmatch(stamp):
+        return None
+    numbers = [token.strip(b" ") for token in tokens]
+    if not all(_NUMBER.fullmatch(token) for token in numbers):
+        return None
+    raw = stamp.decode("ascii")
+    try:
+        wall = datetime.fromisoformat(raw[:15] + ("." + raw[15:] if raw[15:] else ""))
+    except ValueError:
+        return None
+    first, second, volume = (Decimal(token.decode("ascii")) for token in numbers)
+    return raw, wall, first, second, volume
+
+
+@dataclass(frozen=True)
+class Month:
+    """A fully checked month backed by the exact immutable CSV bytes used for validation."""
+
+    quality: Quality
+    _csv: bytes = field(repr=False)
+    _duplicate_offsets: frozenset[int] = field(repr=False)
+
+    def rows(self, first_sequence: int) -> Iterator[Quote]:
+        """Stream original rows with contiguous positions assigned by manifest file order."""
+        if type(first_sequence) is not int or not 0 <= first_sequence <= 2**64 - self.quality.rows:
+            raise ValueError("Every source sequence must fit uint64")
+        offset = 0
+        for number, line in enumerate(BytesIO(self._csv), start=1):
+            fields = _fields(_line(line))
+            if fields is None:
+                raise RuntimeError("Validated row failed to decode")
+            stamp, wall, first, second, volume = fields
+            digits = min(len(stamp) - 15, self.quality.fractional_digits)
+            position = SourceTime(wall, digits).position(first_sequence + number - 1)
+            bid, ask = (
+                (first, second) if self.quality.order is SideOrder.BID_FIRST else (second, first)
+            )
+            yield Quote(
+                self.quality.source_sha256,
+                number,
+                stamp,
+                digits,
+                position,
+                bid,
+                ask,
+                volume,
+                offset in self._duplicate_offsets,
+            )
+            offset += len(line)
+
+
+def _coverage(
+    data: bytes, index: list[int], origin: datetime, calendar: FxCalendar
+) -> tuple[Coverage, frozenset[int]]:
+    """Walk a separate chronological index so even nonadjacent ties count once."""
+    index.sort()
+    stream = BytesIO(data)
+    gaps = []
+    tied = extra = differing = outside = 0
+    duplicates: set[int] = set()
+    first = previous = origin + timedelta(milliseconds=index[0] // len(data))
+    week = None
+    start = 0
+    while start < len(index):
+        millis = index[start] // len(data)
+        instant = origin + timedelta(milliseconds=millis)
+        end = start + 1
+        while end < len(index) and index[end] // len(data) == millis:
+            end += 1
+        if end - start > 1:
+            tied += 1
+            extra += end - start - 1
+            lines = set()
+            sides = set()
+            for i in range(start, end):
+                offset = index[i] % len(data)
+                stream.seek(offset)
+                line = _line(stream.readline())
+                if line in lines:
+                    duplicates.add(offset)
+                    continue
+                lines.add(line)
+                fields = _fields(line)
+                if fields is None:
+                    raise RuntimeError("Validated tie failed to decode")
+                sides.add(fields[2:4])
+            differing += len(sides) > 1
+        if week is None or instant >= week.end:
+            week = calendar.interval(instant, Timeframe.WEEK)
+        if week is None:
+            outside += end - start
+        if start and (gap := observation_gap(previous, instant, calendar)):
+            gaps.append(gap)
+        previous = instant
+        start = end
+    return Coverage(
+        first_utc=first,
+        last_utc=previous,
+        outside_session=outside,
+        tied_groups=tied,
+        repeated_timestamps=extra,
+        identical_duplicates=len(duplicates),
+        differing_price_groups=differing,
+        gaps=tuple(gaps),
+    ), frozenset(duplicates)
+
+
+def _validate(
+    data: bytes, instrument: str, month: str, source: str, calendar: FxCalendar
+) -> Month | Quarantine:
+    """Require a consistent side convention across the complete file before handing off rows."""
+    order = None
+    previous = None
+    backward = digits = scale = offset = 0
+    volume_available = False
+    decoded = hashlib.sha256()
+    index: list[int] = []
+    for number, raw in enumerate(BytesIO(data), start=1):
+        parsed = _fields(_line(raw))
+        if parsed is None:
+            return Quarantine("malformed-row", source, number)
+        stamp, wall, first, second, volume = parsed
+        if stamp[:6] != month:
+            return Quarantine("wrong-month", source, number)
+        if first <= 0 or second <= 0 or volume < 0:
+            return Quarantine("invalid-value", source, number)
+        if first != second:
+            observed = SideOrder.BID_FIRST if first < second else SideOrder.ASK_FIRST
+            if order is not None and order != observed:
+                return Quarantine("mixed-order", source, number)
+            order = observed
+        if previous is not None and wall < previous:
+            backward += 1
+        previous = wall
+        if wall.microsecond:
+            digits = 3
+        scale = max(
+            scale,
+            len(format(first, "f").partition(".")[2]),
+            len(format(second, "f").partition(".")[2]),
+        )
+        volume_available |= volume != 0
+        decoded.update(f"{number},{stamp},{first:f},{second:f},{volume:f}\n".encode("ascii"))
+        # One integer per row, ordered by millisecond of month then unique byte offset.
+        seconds = ((wall.day - 1) * 24 + wall.hour) * 3600 + wall.minute * 60 + wall.second
+        index.append((seconds * 1000 + wall.microsecond // 1000) * len(data) + offset)
+        offset += len(raw)
+    if previous is None:
+        return Quarantine("empty", source)
+    if order is None:
+        return Quarantine("ambiguous-order", source)
+    decoded.update(order.value.encode("ascii"))
+    midnight = previous.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    origin = SourceTime(midnight, 0).position(0).available_at
+    coverage, duplicates = _coverage(data, index, origin, calendar)
+    quality = Quality(
+        instrument=instrument,
+        month=month,
+        source_sha256=source,
+        csv_sha256=hashlib.sha256(data).hexdigest(),
+        decoded_sha256=decoded.hexdigest(),
+        calendar=calendar.identity,
+        order=order,
+        fractional_digits=digits,
+        price_scale=scale,
+        volume_available=volume_available,
+        rows=len(index),
+        timestamp_reversals=backward,
+        coverage=coverage,
+    )
+    return Month(quality, data, duplicates)
+
+
+def _payload(archive: bytes, instrument: str, month: str) -> bytes | None:
+    """Check the member identity, size and CRC without writing any extracted files."""
+    expected = {f"{instrument}_{month}.CSV", f"DAT_ASCII_{instrument}_T_{month}.CSV"}
+    with zipfile.ZipFile(BytesIO(archive)) as bundle:
+        entries = bundle.infolist()
+        if len(entries) not in (1, 2):
+            return None
+        data = None
+        for item in entries:
+            name = item.filename.upper()
+            if item.orig_filename != item.filename or item.flag_bits & 1:
+                return None
+            if name in expected and data is None and item.file_size <= _MAX_CSV:
+                data = bundle.read(item)
+            elif re.fullmatch(r"[A-Z0-9_. -]+\.TXT", name) and item.file_size <= 1024**2:
+                bundle.read(item)
+            else:
+                return None
+        return data
+
+
+def read_month(path: Path, calendar: FxCalendar) -> Month | Quarantine:
+    """Snapshot one file read-only and return either a whole month or a safe blocking result."""
+    source = None
+    try:
+        if path.is_symlink() or not path.is_file():
+            return Quarantine("unreadable-source")
+        with path.open("rb") as handle:
+            archive = handle.read(_MAX_ZIP + 1)
+        if len(archive) > _MAX_ZIP:
+            return Quarantine("archive-size")
+        source = hashlib.sha256(archive).hexdigest()
+        match = _ARCHIVE.fullmatch(path.name)
+        if not match:
+            return Quarantine("archive-name", source)
+        instrument, month = match[1].upper(), match[2]
+        try:
+            data = _payload(archive, instrument, month)
+        except zipfile.BadZipFile, NotImplementedError, EOFError, UnicodeError, zlib.error:
+            return Quarantine("corrupt-or-unsupported", source)
+        if data is None:
+            return Quarantine("archive-layout", source)
+    except OSError:
+        return Quarantine("unreadable-source", source)
+    except Exception:
+        return Quarantine("archive-reader", source, finding=Finding.IMPORTER_DEFECT)
+    try:
+        return _validate(data, instrument, month, source, calendar)
+    except Exception:
+        return Quarantine("decoder", source, finding=Finding.IMPORTER_DEFECT)

@@ -2,8 +2,9 @@
 
 The importer, publisher and chart reader need to agree on three questions.
 Which interval contains a quote? When could the reader know it? Which earlier
-rows share its timestamp? The rules below define those answers. Only the time
-model is implemented here. The existing synthetic diagnostic path is unchanged.
+rows share its timestamp? The [monthly importer](histdata.md) applies the
+source clock and coverage rules below. The existing synthetic diagnostic path
+is unchanged.
 
 ## Source and replay clocks
 
