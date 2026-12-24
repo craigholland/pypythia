@@ -14,6 +14,20 @@ It prints a price-free JSON report and exits with 0 on success, 1 for
 quarantine or 2 for incorrect usage. It writes no dataset. A successful
 inspection grants no permission to import other sources.
 
+To reproduce the [archive clock](market-time.md#source-and-replay-clocks)
+on a synthetic file, supply the development period's inclusive start and
+exclusive end in UTC Unix microseconds. Put these arguments last, after
+any review directory. Without them, inspection keeps the legacy fixed offset.
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.inspect_month $syntheticZip --development-us $startUs $endUs
+```
+
+In Python, pass `clock=SourceClock(calendar.new_york, plan.periods[0])`
+to `read_month` with the same loaded calendar. Inspection always reads a
+whole ZIP. The clock option does not limit what is decoded or grant access
+to a file that spans restricted dates.
+
 ## Input and validation
 
 Use `HISTDATA_COM_ASCII_PAIR_T_YYYYMM.zip`, where `PAIR` stands for six
@@ -68,7 +82,9 @@ pair,source_sha256,csv_row,raw_stamp,raw_first,raw_second,reason,context_file,co
 - Supply a complete pair of positive decimal prices in bid, ask order
   with bid at most ask, an effective UTC timestamp, or both. A time must
   use `YYYY-MM-DDTHH:MM:SS[.fff]Z`, fit the source precision and stay
-  within its source month and assigned evaluation period. Volume, raw
+  within its source month and assigned evaluation period. The publisher
+  checks the full split. An explicit UTC correction preserves its instant
+  even during the repeated hour. Volume, raw
   time, original duplicate identity and sequence remain unchanged.
 - Never substitute outside minute extrema, a same-second observation,
   a proposed order, or an unmatched list for approval. Unknown statuses,

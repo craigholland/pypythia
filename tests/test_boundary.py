@@ -47,6 +47,7 @@ def forbidden(layer, name, module):
         "urllib.parse.urlsplit",
         "dataclasses.dataclass",
         "datetime.datetime",
+        "datetime.timedelta",
         "decimal.Decimal",
         "backend.domain.market_time.SOURCE_ZONE",
     }:

@@ -12,6 +12,7 @@ from backend.domain.errors import InvalidReview
 from backend.domain.market_access import ReadPolicy
 from backend.domain.market_bars import Publication
 from backend.domain.market_quotes import Quarantine
+from backend.domain.market_time import SourceClock
 from backend.market_data.corrections import Correction, load_ledger, select
 from backend.market_data.histdata import read_month
 from backend.market_publication import (
@@ -51,6 +52,7 @@ def _schedule(
     stage: Path,
     plan: Publication,
     sources: Sequence[SurveyedMonth | Absence],
+    clock: SourceClock,
     ledger: tuple[Correction, ...] = (),
 ) -> list[_Task]:
     """Check all names and reserve disjoint sequences before starting any writers."""
@@ -58,7 +60,7 @@ def _schedule(
     through = None
     first = 0
     for source in sources:
-        start, end = _bounds(source.month)
+        start, end = _bounds(source.month, clock)
         if through is None:
             begin = start
         elif through != start:
@@ -107,8 +109,11 @@ def _write(task: _Task) -> StagedMonth | Absence:
     if isinstance(source, Absence):
         return source
     calendar = load_fx_calendar()
-    month = read_month(source.path, calendar, ledger=task.changes)
+    clock = SourceClock(calendar.new_york, task.plan.periods[0])
+    month = read_month(source.path, calendar, ledger=task.changes, clock=clock)
     if isinstance(month, Quarantine):
+        if month.reason == "correction-boundary":
+            raise ValueError("Time correction crosses an access boundary")
         # The trusted caller must supply the separately reviewed finding and approval.
         # A new reason, different witness row or importer fault is still a blocker.
         approved = source.exclusion
@@ -173,8 +178,9 @@ def _archive(
         raise ValueError("Expected one to 24 archive writers")
     directory = _review_directory(plan.instrument, sources, patch_dir)
     ledger = load_ledger(directory) if directory is not None else ()
-    tasks = _schedule(stage, plan, sources, ledger)
     calendar = load_fx_calendar()
+    clock = SourceClock(calendar.new_york, plan.periods[0])
+    tasks = _schedule(stage, plan, sources, clock, ledger)
     if workers == 1:
         raw = _build(stage, plan, calendar, map(_write, tasks), archive=True)
     else:

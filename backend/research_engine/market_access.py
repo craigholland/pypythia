@@ -24,7 +24,7 @@ from backend.domain.market_access import (
     identifier,
 )
 from backend.domain.market_replay import Offer
-from backend.domain.market_time import AVAILABILITY_RULE, FxCalendar
+from backend.domain.market_time import ARCHIVE_RULE, AVAILABILITY_RULE, FxCalendar
 from backend.research_engine.exposure import Exposure
 
 _REFUSALS = UUID("1e34a85c-a5f0-4ef9-80f4-0ad50ee3763a")
@@ -215,13 +215,13 @@ class MarketAccess:
             raise StaleRead
         if dataset is None:
             raise UnknownDataset
-        if dataset != Development(
+        if dataset.availability not in (AVAILABILITY_RULE, ARCHIVE_RULE) or dataset != Development(
             query.version,
             query.instrument,
             current.revision,
             current.development,
             self.calendar.identity,
-            AVAILABILITY_RULE,
+            dataset.availability,
             "development",
             "development",
         ):
