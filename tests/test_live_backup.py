@@ -89,6 +89,16 @@ def exercise(root, tmp_path, monkeypatch, *, physical=False):
             with pytest.raises(ValueError, match="Isolate"):
                 recovery.restore(root, identity, (Period(600, 700),))
             assert not alt.exists()
+        with monkeypatch.context() as disconnected:
+            disconnected.setattr(exposure_mirror, "independent", offline)
+            assert service.record(later) == Recorded.REFUSED
+            assert service.record(Routine.DEVELOPMENT) == Recorded.ROUTINE
+            with pytest.raises(ExposureFailure):
+                service.reconcile()
+            pending_history = exposure.snapshot()
+            assert later in pending_history.events
+            assert pending_history.checkpoint.sequence == 1
+        assert service.reconcile().checkpoint.sequence == 2
         assert service.record(later) == Recorded.REFUSED
         assert service.record(opening) == Recorded.OPENED
         assert service.reconcile().checkpoint.sequence == 3
@@ -140,6 +150,7 @@ def exercise(root, tmp_path, monkeypatch, *, physical=False):
             assert not (target.runtime / "State" / name).exists()
         history = exposure.snapshot()
         assert {refusal, later, opening} <= set(history.events)
+        assert len(history.events) == history.checkpoint.sequence == 4
         assert history.opened(opening.period) and history.opened(risk)
         assert not history.opened(later.period)
         with runtime.connection() as db:

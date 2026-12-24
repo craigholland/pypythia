@@ -8,21 +8,33 @@ outside Git. The [initial migration](migrations.md) is a separate operation.
 
 ## Take a stopped snapshot
 
-1. Close the desktop and all other clients, drain submissions and stop the
-   backend. Leave the source PostgreSQL server running. Do not change settings,
-   publish files or launch another client during capture.
-2. Use a dedicated `$backupRoot` on an independent NTFS disk. Follow the
-   [exposure runbook](exposure.md) for one-time enrollment. Keep the permanent
-   `Exposure` directory separate from all replaceable sets. Do not enroll a
-   second stream when the original is offline.
-3. In PowerShell select the source and capture one set. Check every command's
-   exit code. Keep the printed ID and the matching application revision.
+Close the desktop and all other clients and drain submissions. Leave
+PostgreSQL running. Set `$sourceRuntime` to the source runtime's absolute
+path, then select it and check its state.
 
 ```powershell
 Remove-Item Env:PYPYTHIA_HOME -ErrorAction SilentlyContinue
 $env:PYPYTHIA_RUNTIME = $sourceRuntime
-& $cli stop
-if ($LASTEXITCODE) { throw 'Confirm stopped state before backup' }
+& $cli status
+if ($LASTEXITCODE) { throw 'Inspect the source before proceeding' }
+```
+
+1. If the backend is running, run `& $cli stop` once and require success.
+   If it is already stopped, skip the stop command. Investigate any other
+   state before proceeding. Confirm `& $cli status` reports `stopped`.
+2. Use a dedicated `$backupRoot` on an independent NTFS disk. Follow the
+   [exposure runbook](exposure.md) for one-time enrollment. Keep the permanent
+   `Exposure` directory separate from all replaceable sets. Do not enroll a
+   second stream when the original is offline.
+3. In the same shell, confirm the stopped state again and capture one set.
+   Do not change settings, publish files or launch another client during
+   capture. Keep the printed ID and the matching application revision.
+
+```powershell
+$status = & $cli status
+if ($LASTEXITCODE -or ($status | ConvertFrom-Json -ErrorAction Stop).state -cne 'stopped') {
+    throw 'Confirm stopped state before backup'
+}
 & $python -m backend.database sync-exposure
 if ($LASTEXITCODE) { throw 'Resolve the independent record first' }
 $setId = & $python -m backend.database backup
