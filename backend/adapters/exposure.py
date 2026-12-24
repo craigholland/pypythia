@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from uuid import UUID
 
 import psycopg
 
@@ -67,6 +68,15 @@ def _append(db: psycopg.Connection, event: AccessEvent) -> None:
         ).fetchone()
         if not row or _event(row) != event:
             raise ExposureConflict("Exposure event identity conflict")
+
+
+def observed_us(key: UUID) -> int | None:
+    """Recover the original timestamp for an evicted refusal without probing the mirror."""
+    with _transaction() as db:
+        row = db.execute(
+            "SELECT occurred_us FROM exposure_events WHERE event_id=%s", (key,)
+        ).fetchone()
+        return row[0] if row else None
 
 
 def append(event: AccessEvent, *, connect=connection) -> None:

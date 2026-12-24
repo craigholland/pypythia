@@ -1,5 +1,7 @@
 """Translate authenticated bar and quality requests at the shared native RPC boundary."""
 
+from dataclasses import replace
+
 import grpc
 
 from backend.adapters.rpc import authenticate, require_metadata
@@ -51,7 +53,7 @@ def _selection(request) -> Selection:
     )
 
 
-def guarded_page(access: MarketAccess, request, context, fetch):
+def guarded_page(access: MarketAccess, request, context, fetch, *, supporting_ranges=None):
     """Bind every page to authenticated launch and hide rejection details from both clients."""
     authenticate(context)
     require_metadata(
@@ -59,6 +61,8 @@ def guarded_page(access: MarketAccess, request, context, fetch):
     )
     try:
         selection = _selection(request)
+        if supporting_ranges is not None:
+            selection = replace(selection, support=tuple(supporting_ranges(selection)))
     except ValueError, KeyError:
         context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Invalid market request")
     try:

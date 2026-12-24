@@ -64,6 +64,7 @@ class MarketAccess:
         resolve: Callable[[str, str], Development | None],
         evidence: Exposure,
         now_us: Callable[[], int],
+        observed_us: Callable[[UUID], int | None],
     ):
         """Inject price-free lookups only. Never acquire an audit lock for an allowed request."""
         if not identifier(caller) or not identifier(launch):
@@ -75,6 +76,8 @@ class MarketAccess:
         self.resolve = resolve
         self.evidence = evidence
         self.now_us = now_us
+        self.observed_us = observed_us
+        self._refusals = Lock()
         self._guard = Lock()
         self._reads: OrderedDict[str, _Snapshot] = OrderedDict()
         self._attempts: OrderedDict[UUID, AccessEvent] = OrderedDict()
@@ -82,8 +85,12 @@ class MarketAccess:
     def _deny(self, query: Selection, span: Period, reason: Reason, revision: str) -> Never:
         """Persist only a refusal. An unavailable local writer cannot change the outcome."""
         key = uuid5(_REFUSALS, repr((self.caller, self.launch, query, span, reason, revision)))
-        with self._guard:
+        with self._refusals:
             if key not in self._attempts:
+                try:
+                    original = self.observed_us(key)
+                except ExposureFailure, OSError:
+                    raise ReadDenied from None
                 self._attempts[key] = AccessEvent(
                     key,
                     self.caller,
@@ -91,20 +98,19 @@ class MarketAccess:
                     span,
                     query.version,
                     revision,
-                    self.now_us(),
+                    self.now_us() if original is None else original,
                     reason,
                 )
                 if len(self._attempts) > 1024:
                     self._attempts.popitem(last=False)
-            event = self._attempts[key]
-        # Never hold the window registry lock across a potentially blocked writer.
-        try:
-            self.evidence.record(event)
-        except OSError, ExposureFailure:
-            raise ReadDenied from None
+            # A writer stall must never hold the window registry lock.
+            try:
+                self.evidence.record(self._attempts[key])
+            except OSError, ExposureFailure:
+                raise ReadDenied from None
         raise ReadDenied
 
-    def _permit(self, query: Selection) -> Permit:
+    def _permit(self, query: Selection, continuation: bytes) -> Permit:
         """Check the shared split before disclosing version existence or retry state."""
         try:
             span = query.contributions(self.calendar)
@@ -121,6 +127,14 @@ class MarketAccess:
             self._deny(query, span, reason, current.revision)
         if current.revision != query.revision:
             raise StaleRead
+        # Scope precedes retry conflicts. Conflicts precede version discovery.
+        with self._guard:
+            prior = self._reads.get(query.request_id)
+            if prior is None:
+                if continuation:
+                    raise StaleRead
+            elif prior.permit.selection != query or continuation not in prior.tokens:
+                raise StaleRead
         try:
             dataset = self.resolve(query.version, query.instrument)
         except OSError, ValueError, ExposureFailure:
@@ -148,7 +162,7 @@ class MarketAccess:
         The fetch adapter receives only the authorized development projection.
         No file, page lookup, cache access or next-tick search may precede it.
         """
-        permit = self._permit(query)
+        permit = self._permit(query, continuation)
         with self._guard:
             state = self._reads.get(query.request_id)
             if state is None:
@@ -164,9 +178,9 @@ class MarketAccess:
 
         try:
             data = fetch(permit, index)
-        except ReadDenied:
+        except OSError, ReadDenied:
             self._deny(query, permit.contributing, Reason.UNKNOWN, permit.dataset.revision)
-        if self._permit(query) != permit:
+        if self._permit(query, continuation) != permit:
             raise StaleRead
         if query.advance:
             if (

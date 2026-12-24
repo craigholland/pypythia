@@ -76,7 +76,9 @@ class Peer(api.PlatformServicer, rpc.MarketDataServicer):
 
     def InspectQuality(self, request, context):
         if self.mode == "inspection":
-            return guarded_page(self.access, request, context, self.fetch)
+            return guarded_page(
+                self.access, request, context, self.fetch, supporting_ranges=self.support
+            )
         self.check(context, request, CASES["quality"])
         return ParseDict(CASES["quality"]["response"], market.QualityPage())
 
@@ -166,6 +168,7 @@ def exercise_denials(peer):
         resolve,
         Exposure(exposure, None),
         lambda: 123,
+        exposure.observed_us,
     )
     peer.mode = "guard"
     before = set(exposure.snapshot().events)
@@ -189,6 +192,7 @@ def exercise_denials(peer):
             client.ReadBars(query, metadata=credentials, timeout=5)
         assert shape.value.code() == grpc.StatusCode.INVALID_ARGUMENT
         peer.mode = "inspection"
+        peer.support = None
         inspection = ParseDict(CASES["quality"]["request"], market.InspectQualityRequest())
         inspection.range.start_utc_us = edge
         inspection.range.end_utc_us = edge + 1
@@ -196,6 +200,14 @@ def exercise_denials(peer):
             client.InspectQuality(inspection, metadata=credentials, timeout=5)
         assert quality.value.code() == grpc.StatusCode.PERMISSION_DENIED
         assert quality.value.details() == "Market read refused"
+        inspection.page.request_id = "authorized-range-unsafe-support"
+        inspection.range.start_utc_us = edge - 1
+        inspection.range.end_utc_us = edge
+        peer.support = lambda _: (Period(edge, edge + 1),)
+        with pytest.raises(grpc.RpcError) as warmup:
+            client.InspectQuality(inspection, metadata=credentials, timeout=5)
+        assert warmup.value.code() == grpc.StatusCode.PERMISSION_DENIED
     events = set(exposure.snapshot().events) - before
-    assert len(events) == 2 and {e.reason for e in events} == {Reason.MIXED, Reason.VALIDATION}
+    assert len(events) == 3 and {e.reason for e in events} == {Reason.MIXED, Reason.VALIDATION}
+    assert all(exposure.observed_us(e.event_id) == e.occurred_us for e in events)
     assert not peer.fetch.called and not resolve.called

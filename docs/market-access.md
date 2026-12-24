@@ -10,7 +10,8 @@ the availability of the independent history disk.
 
 Create one `MarketAccess` per authenticated caller and launch. Use the
 locked FX calendar, local approved policy, immutable catalog projection,
-the existing [exposure service](exposure.md) and a UTC microsecond clock.
+the existing [exposure service](exposure.md), a UTC microsecond clock and
+the local `exposure.observed_us` lookup for stable refusal timestamps.
 The policy and catalog callbacks must be local, price-free and independent
 of both evidence writers. The projection must identify the exact version,
 instrument, development period, revision, calendar and availability rule.
@@ -23,7 +24,9 @@ continuation, inspect a cache, search for a quote or open a file first.
   and full intersecting calendar bars. A week crossing a boundary is
   forbidden even if the publisher omitted that bar. The requested range
   supplies the scale inputs. Declare any additional backend warm-up or
-  scale ranges in `Selection.support` before authorization.
+  scale ranges via the server-only `supporting_ranges` callback to
+  `guarded_page`. This pure calculation populates `Selection.support`
+  before authorization without consulting a file or cache.
 - Fetch only through the supplied permit. Use `development_file` with the
   corresponding trusted catalog file record. It derives a direct path under
   `Markets/<version>/development`, rejects aliases and checks the bytes on

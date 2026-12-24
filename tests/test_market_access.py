@@ -59,7 +59,14 @@ def host():
     policy = Mock(return_value=SPLIT)
     resolve = Mock(return_value=DEVELOPMENT)
     gate = MarketAccess(
-        "desktop", "launch", CALENDAR, policy, resolve, Exposure(local, None), lambda: 111
+        "desktop",
+        "launch",
+        CALENDAR,
+        policy,
+        resolve,
+        Exposure(local, None),
+        lambda: 111,
+        lambda key: local.items[key].occurred_us if key in local.items else None,
     )
     return gate, local, resolve, policy
 
@@ -224,6 +231,57 @@ def test_file_denial_never_delivers_a_page_and_records_once(host):
         assert not str(denied.value)
     (refusal,) = local.snapshot().events
     assert refusal.reason == Reason.UNKNOWN
+
+
+def test_retry_after_eviction_uses_original_time(host):
+    gate, local, _, _ = host
+    gate.now_us = iter(range(2000)).__next__
+    append = Mock(wraps=local.append)
+    local.append = append
+    for i in [*range(1025), 0]:
+        with pytest.raises(ReadDenied):
+            gate.read(replace(CLOSED, request_id=str(i)), b"", page)
+    assert len(local.items) == 1025
+    assert append.call_args_list[0] == append.call_args_list[-1]
+
+
+def test_changed_version_cannot_probe_catalog_with_continuation(host):
+    gate, _, resolve, _ = host
+    token = gate.read(REQUEST, b"", page).continuation
+    resolve.reset_mock()
+    resolve.return_value = None
+    with pytest.raises(StaleRead):
+        gate.read(replace(REQUEST, version="missing"), token, page)
+    assert not resolve.called
+
+
+def test_digest_error_is_a_durable_refusal(host, tmp_path, monkeypatch):
+    gate, local, _, _ = host
+    folder = tmp_path / "Markets" / REQUEST.version / "development"
+    folder.mkdir(parents=True)
+    path = folder / "ticks-202401.parquet"
+    path.write_bytes(b"synthetic")
+    record = FileRecord(
+        REQUEST.version,
+        "EURUSD",
+        "development",
+        "development",
+        SPLIT.development,
+        path.name,
+        hashlib.sha256(path.read_bytes()).hexdigest(),
+    )
+    monkeypatch.setattr(
+        hashlib, "file_digest", Mock(side_effect=OSError("private verification error"))
+    )
+
+    def fetch(permit, index):
+        with development_file(tmp_path, permit, record):
+            pytest.fail()
+
+    for _ in range(2):
+        with pytest.raises(ReadDenied):
+            gate.read(REQUEST, b"", fetch)
+    assert len(local.items) == 1
 
 
 def test_separate_files_and_no_aliases(host, tmp_path, monkeypatch):
