@@ -75,7 +75,7 @@ def _offer(row, approval: ReadPolicy, calendar_id: str) -> tuple[Offer, dict] | 
     if (
         meta["instrument"] != instrument
         or meta["revision"] != revision
-        or meta["kind"] != "synthetic-fx"
+        or meta["kind"] not in ("synthetic-fx", "histdata-fx")
         or meta["schema"] != 1
         or type(meta["price_scale"]) is not int
         or not 0 <= meta["price_scale"] <= 18

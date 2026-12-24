@@ -85,6 +85,21 @@ class BarAccumulator:
         self.last = max(self.last, position)
         self.count += 1
 
+    def extend(self, later: BarAccumulator) -> None:
+        """Combine non-overlapping source months, preserving simultaneous spread extrema."""
+        if later.first <= self.last:
+            raise ValueError("Overlapping monthly observations")
+        for name in ("bid", "ask", "spread"):
+            low, high, close = (f"{name}_{field}" for field in ("low", "high", "close"))
+            self.prices[low] = min(self.prices[low], later.prices[low])
+            self.prices[high] = max(self.prices[high], later.prices[high])
+            self.prices[close] = later.prices[close]
+        self.last = later.last
+        self.count += later.count
+
+
+type MonthlyBars = dict[tuple[str, Timeframe, int, int], BarAccumulator]
+
 
 class CompletedBars:
     """Keep a source month and its unfinished cross-month intervals in memory."""
@@ -95,7 +110,20 @@ class CompletedBars:
         self.plan = plan
         self.begin = begin
         self._current: dict[Timeframe, BarInterval] = {}
-        self._bars: dict[tuple[str, Timeframe, int, int], BarAccumulator] = {}
+        self._bars: MonthlyBars = {}
+
+    def take_month(self) -> MonthlyBars:
+        """Transfer a month's accumulators without serializing calendar rules or source ticks."""
+        partials, self._bars = self._bars, {}
+        return partials
+
+    def extend(self, partials: MonthlyBars) -> None:
+        """Join candles spanning the source boundary before evaluating readiness and gaps."""
+        for key, partial in partials.items():
+            if key in self._bars:
+                self._bars[key].extend(partial)
+            else:
+                self._bars[key] = partial
 
     def observe(self, quote: Quote, period_id: str, bid: int, ask: int) -> None:
         """Retain outside-session ticks only in the tick stream. Never split a candle."""

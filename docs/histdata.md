@@ -88,5 +88,5 @@ endings and manifest sequence offsets have no effect on this digest.
   permitted slice for bounded inspection. Never use the full report to
   populate replay, predict the end of a gap or scale a chart.
 
-The [synthetic publisher](market-publication.md) takes validated months
-in source order. Keep every source row, including exact duplicates.
+The [publisher](market-publication.md) consumes validated months in source
+order. Keep every source row, including exact duplicates.

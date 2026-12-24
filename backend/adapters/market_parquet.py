@@ -1,4 +1,4 @@
-"""Write bounded synthetic market partitions and verify every decoded row."""
+"""Write bounded market partitions and verify every decoded row."""
 
 import hashlib
 import os

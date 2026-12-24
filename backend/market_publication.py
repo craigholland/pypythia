@@ -1,11 +1,11 @@
-"""Stage a complete synthetic market version before exposing it in the local catalog."""
+"""Stage a complete market version before exposing it in the local catalog."""
 
 import hashlib
 import json
 import os
 import re
 import stat
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,7 +15,14 @@ from backend.adapters import maintenance, market_catalog
 from backend.adapters.backup_files import ordinary
 from backend.adapters.market_parquet import SCHEMAS, WRITER, partitions
 from backend.domain.exposure import Period
-from backend.domain.market_bars import PERIOD_IDS, CompletedBars, Publication, micros, scaled
+from backend.domain.market_bars import (
+    PERIOD_IDS,
+    CompletedBars,
+    MonthlyBars,
+    Publication,
+    micros,
+    scaled,
+)
 from backend.domain.market_quotes import IMPORTER, Finding, Gap, Quality, Quarantine, SideOrder
 from backend.domain.market_time import AVAILABILITY_RULE, SOURCE_ZONE, FxCalendar
 from backend.market_data.histdata import Month
@@ -118,8 +125,34 @@ def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, ap
         raise ValueError("Changed decoded rows")
 
 
+@dataclass(frozen=True)
+class StagedMonth:
+    """Verified tick inventory and bar contributions returned by a monthly writer."""
+
+    quality: Quality
+    first: int
+    files: list[dict]
+    bars: MonthlyBars
+
+
+def stage_ticks(
+    stage: Path, plan: Publication, calendar: FxCalendar, item: Month, begin: int, first: int
+) -> StagedMonth:
+    """Write this month's ticks, keeping cross-month bar finalization with the coordinator."""
+    bars = CompletedBars(plan, calendar, begin)
+    files: list[dict] = []
+    with partitions(stage, item.quality.month, files) as append:
+        _stream(item, plan, first, bars, append)
+    return StagedMonth(item.quality, first, files, bars.take_month())
+
+
 def _build(
-    stage: Path, plan: Publication, calendar: FxCalendar, sources: Iterable[Month | Absence]
+    stage: Path,
+    plan: Publication,
+    calendar: FxCalendar,
+    sources: Iterable[Month | StagedMonth | Absence],
+    *,
+    archive: bool = False,
 ) -> bytes:
     """Consume months in manifest order and hold incomplete calendar bars across files."""
     months: list[dict] = []
@@ -129,16 +162,19 @@ def _build(
     through = None
     sequence = 0
     for item in sources:
-        if not isinstance(item, (Month, Absence)):
+        if not isinstance(item, (Month, StagedMonth, Absence)) or (
+            not isinstance(item, Absence) and archive != isinstance(item, StagedMonth)
+        ):
             raise ValueError("Unresolved input blocks publication")
-        name = item.quality.month if isinstance(item, Month) else item.month
+        name = item.month if isinstance(item, Absence) else item.quality.month
         start, end = _bounds(name)
         if through is None:
             bars = CompletedBars(plan, calendar, start)
         elif start != through:
             raise ValueError("Account explicitly for every month in source order")
         through = end
-        with partitions(stage, name, files) as append:
+        monthly_files: list[dict] = []
+        with partitions(stage, name, monthly_files) as append:
             if isinstance(item, Absence):
                 disposition = "approved-exclusion" if item.defect else "missing"
                 months.append(
@@ -163,7 +199,13 @@ def _build(
                 holes.extend(
                     Period(micros(g.before), micros(g.after)) for g in gaps if g.unexplained
                 )
-                _stream(item, plan, sequence, bars, append)
+                if isinstance(item, StagedMonth):
+                    if item.first != sequence or sum(f["rows"] for f in item.files) != q.rows:
+                        raise ValueError("Changed monthly sequence or tick count")
+                    monthly_files.extend(item.files)
+                    bars.extend(item.bars)
+                else:
+                    _stream(item, plan, sequence, bars, append)
                 months.append(
                     dict(
                         month=name,
@@ -179,11 +221,12 @@ def _build(
                 previous = q
             for period, row in bars.finish(end, holes):
                 append(period, "bars", row, row["start_us"], row["end_us"])
+        files.extend(sorted(monthly_files, key=lambda f: (f["period_id"], f["name"])))
         holes = [gap for gap in holes if gap.end_us > end - 7 * 86400_000_000]
     if not sequence:
         raise ValueError("No observations to publish")
     manifest = dict(
-        kind="synthetic-fx",
+        kind="histdata-fx" if archive else "synthetic-fx",
         schema=1,
         writer=WRITER,
         importer=IMPORTER,
@@ -208,12 +251,19 @@ def publish(plan: Publication, calendar: FxCalendar, sources: Iterable[Month | A
     directory. Retry the identical inputs after an uncertain commit. Catalog
     readers see a version only when all files verify and registration commits.
     """
+    return commit_version(lambda stage: _build(stage, plan, calendar, sources))
+
+
+def commit_version(build: Callable[[Path], bytes]) -> str:
+    """Keep staging, inventory verification and atomic registration under one catalog lock."""
     with maintenance.catalog_write() as storage:
         staging = storage.datasets / "Staging"
         ordinary(staging, directory=True)
         stage = staging / ("market-" + uuid4().hex)
         stage.mkdir()
-        raw = _build(stage, plan, calendar, sources)
+        raw = build(stage)
+        if len(raw) > 8 * 1024**2:
+            raise ValueError("Market manifest exceeds the catalog read limit")
         manifest = stage / "manifest.json"
         with manifest.open("xb") as stream:
             stream.write(raw)

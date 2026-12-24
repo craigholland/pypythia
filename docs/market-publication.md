@@ -1,10 +1,46 @@
-# Publishing a synthetic market version
+# Publishing a market version
 
 The internal `backend.market_publication.publish` operation accepts a
 `Publication`, a pinned FX calendar and a stream of [validated months](histdata.md).
-Use only synthetic fixtures. The [backend reader](market-reader.md) resolves
-registered versions under a separate local approval. Real archive ingestion
-still requires acceptance. There is no operator import command here.
+Use this path only for synthetic fixtures. It writes `synthetic-fx`.
+The [backend reader](market-reader.md) resolves registered versions under
+a separate local approval. No client can start an import.
+
+## Reviewed archives
+
+The operator entry point is `backend.market_archive.publish_archive`.
+It writes `histdata-fx` with the same partition and cursor rules. Complete
+the [archive entry checks](https://github.com/craigholland/pypythia/issues/91)
+before using real data. Use a clean, initialized verification root with the
+optional provider disabled. Select the four approved periods independently
+in the local market policy. Publication checks the configured revision and
+periods before conversion and again before handing off for registration.
+
+From a trusted local script with a Windows main guard, pass the publication
+plan, a chronological list of source months and `workers` (default one).
+Reconcile the entire inventory with the source directory before and after
+each run. Include every expected month, including leading missing months.
+Keep paths, approvals, evidence and both clean copies outside Git.
+
+- Use `SurveyedMonth(month, path, sha256, rows)` with the absolute original
+  ZIP path, survey digest and expected row count. Pass `Absence(month)`
+  only for an independently verified missing file.
+- For an approved source defect, supply the original surveyed file with
+  its `exclusion` set to an `Absence` carrying the confirmed quarantine,
+  approval reference and evidence digest. The publisher reopens the file
+  and requires the same digest, reason and witness row. A different finding,
+  an unexpected success or an importer error stops publication.
+- Use up to 24 processes within the machine's memory budget. Each holds
+  one source month and its chronological index. The coordinator reserves
+  sequence numbers from the inventory, checks the returned counts and
+  combines monthly bar contributions in order. Only the coordinator writes
+  finished bars and registers a version. The 8 MiB catalog limit applies
+  before registration.
+
+Repeat with an empty root and the same inputs. Compare both manifests,
+partition hashes, decoded row hashes, coverage and the local survey.
+Investigate any difference before acceptance. No access to validation
+or protected observations is granted by a successful publication.
 
 ## Inputs and identity
 
@@ -72,4 +108,7 @@ Run `pwsh -NoProfile -File .\tools\check.ps1 -Offline -Live` with the
 disposable test prerequisites. See `tests/test_market_publication.py` for
 the input fixture and independent Parquet checks. The live publication
 tests interrupt registration on both sides of commit, retry, and restore
-with the original runtime unavailable.
+with the original runtime unavailable. The generated archives in
+`tests/test_market_archive.py` check identical serial and parallel output,
+the original streaming publisher, quarantine handling and an authenticated
+read after a registration retry.

@@ -1,4 +1,4 @@
-# Reading synthetic market snapshots
+# Reading market snapshots
 
 The public backend serves the three [market RPCs](market-client.md) over the
 same authenticated connection as health and diagnostics. It handles a
@@ -14,6 +14,8 @@ and four ordered half-open ranges named `development`, `validation`,
 fields `start_us` and `end_us`. One approval covers all four instruments.
 Use a new revision for any change. Never infer authorization from the
 published dates. Do not configure real archives with the synthetic fixture.
+Use the separately [reviewed archive procedure](market-publication.md#reviewed-archives)
+for surveyed files. Both dataset kinds use the same development-only gate.
 
 A launch without a valid policy retains the existing diagnostic capability
 only. A configured launch advertises `market_snapshot_v1`. Losing approval
