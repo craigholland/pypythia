@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -207,7 +208,29 @@ def exercise_denials(peer):
         with pytest.raises(grpc.RpcError) as warmup:
             client.InspectQuality(inspection, metadata=credentials, timeout=5)
         assert warmup.value.code() == grpc.StatusCode.PERMISSION_DENIED
+
+        def earlier(selection):
+            epoch = datetime(1970, 1, 1, tzinfo=UTC)
+            start = epoch + timedelta(microseconds=selection.period.start_us)
+            warmup = start - timedelta(hours=1)
+            return (
+                Period((warmup - epoch) // timedelta(microseconds=1), selection.period.start_us),
+            )
+
+        peer.support = earlier
+        inspection.page.request_id = "unrepresentable-support"
+        inspection.range.start_utc_us = -(2**63)
+        inspection.range.end_utc_us = -(2**63) + 1
+        for _ in range(2):
+            with pytest.raises(grpc.RpcError) as overflow:
+                client.InspectQuality(inspection, metadata=credentials, timeout=5)
+            assert overflow.value.code() == grpc.StatusCode.PERMISSION_DENIED
+            assert overflow.value.details() == "Market read refused"
     events = set(exposure.snapshot().events) - before
-    assert len(events) == 3 and {e.reason for e in events} == {Reason.MIXED, Reason.VALIDATION}
+    assert len(events) == 4 and {e.reason for e in events} == {
+        Reason.MIXED,
+        Reason.VALIDATION,
+        Reason.UNKNOWN,
+    }
     assert all(exposure.observed_us(e.event_id) == e.occurred_us for e in events)
     assert not peer.fetch.called and not resolve.called

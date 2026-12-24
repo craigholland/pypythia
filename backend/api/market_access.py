@@ -1,7 +1,5 @@
 """Translate authenticated bar and quality requests at the shared native RPC boundary."""
 
-from dataclasses import replace
-
 import grpc
 
 from backend.adapters.rpc import authenticate, require_metadata
@@ -61,12 +59,12 @@ def guarded_page(access: MarketAccess, request, context, fetch, *, supporting_ra
     )
     try:
         selection = _selection(request)
-        if supporting_ranges is not None:
-            selection = replace(selection, support=tuple(supporting_ranges(selection)))
     except ValueError, KeyError:
         context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Invalid market request")
     try:
-        return access.read(selection, request.page.continuation, fetch)
+        return access.read(
+            selection, request.page.continuation, fetch, supporting_ranges=supporting_ranges
+        )
     except StaleRead:
         context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Market snapshot expired")
     except UnknownDataset:

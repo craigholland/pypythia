@@ -1,8 +1,8 @@
 """Authorize chart and inspection pages before consulting a snapshot, cache or file."""
 
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from threading import Lock
 from typing import Never
 from uuid import UUID, uuid4, uuid5
@@ -155,13 +155,25 @@ class MarketAccess:
         return Permit(self.caller, self.launch, query, span, dataset)
 
     def read[T](
-        self, query: Selection, continuation: bytes, fetch: Callable[[Permit, int], Slice[T]]
+        self,
+        query: Selection,
+        continuation: bytes,
+        fetch: Callable[[Permit, int], Slice[T]],
+        *,
+        supporting_ranges: Callable[[Selection], Iterable[Period]] | None = None,
     ) -> Page[T]:
         """Check the full contribution before resolving the token, and recheck before delivery.
 
         The fetch adapter receives only the authorized development projection.
         No file, page lookup, cache access or next-tick search may precede it.
         """
+        if supporting_ranges is not None:
+            try:
+                query = replace(query, support=(*query.support, *supporting_ranges(query)))
+            except Exception:
+                # A valid wire date need not fit the server calendar. Fail closed
+                # on every unresolved support range, including adapter faults.
+                self._deny(query, query.period, Reason.UNKNOWN, query.revision)
         permit = self._permit(query, continuation)
         with self._guard:
             state = self._reads.get(query.request_id)
