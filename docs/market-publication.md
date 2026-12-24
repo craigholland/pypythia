@@ -44,7 +44,11 @@ Keep paths, approvals, evidence and both clean copies outside Git.
   A layout decision applies to one complete development ZIP. It cannot
   approve a replacement price, a move between periods or a source exclusion.
   Without a decision, a mixed-order file still blocks publication.
-- Both sets of [review decisions](histdata.md#reviewed-corrections) are snapshotted
+- Use [interior exclusions](histdata.md#approved-interior-exclusions) only
+  for individually approved development ranges. Supply the unmodified
+  `SurveyedMonth` with its full physical count. A missing month or
+  whole-file exclusion cannot carry a range decision.
+- All [review decisions](histdata.md#reviewed-corrections) are snapshotted
   before scheduling. Each worker receives only the applicable approvals.
   The coordinator rechecks them after building the version. An approval
   cannot accompany a missing or excluded month. Keep ledger copies
@@ -94,6 +98,15 @@ reports, ZIP and CSV hashes, ordered decoded-row hashes and the partition
 inventory. The catalog retains these bytes. Treat the full manifest and
 coverage as privileged inspection data. A client may never infer future or
 restricted information from them.
+
+For a partially retained month, `quality.exclusion` binds the original
+row count, inclusive range, raw endpoints, UTC label interval, reason,
+approval status, decision digest and evidence digest. The decision digest
+uses the same canonical JSON encoding as row reviews, including the private
+approval reference. The range length plus retained rows must equal the
+survey count. The manifest row total counts published ticks. Physical
+row numbers and sequence values can jump over a recorded exclusion.
+No tick or bar contribution is written for excluded rows.
 
 ## Files and time
 

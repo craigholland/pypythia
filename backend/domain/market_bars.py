@@ -140,7 +140,7 @@ class CompletedBars:
                 bar = self._bars[key] = BarAccumulator(quote.position, quote.position, {})
             bar.observe(quote.position, bid, ask)
 
-    def finish(self, through: int, holes: list[Period]):
+    def finish(self, through: int, holes: list[Period], exclusions: list[Period]):
         """Emit closed intervals in stable order after every contributing month is known.
 
         Gaps are inspection evidence. Only a gap known by the close can
@@ -160,6 +160,7 @@ class CompletedBars:
                 first - start > threshold
                 or end - last > threshold
                 or any(first <= h.start_us and h.end_us <= last for h in holes)
+                or any(start < gap.end_us and gap.start_us < end for gap in exclusions)
             )
             yield (
                 period,

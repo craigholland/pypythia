@@ -25,6 +25,7 @@ from backend.domain.market_quotes import (
 )
 from backend.domain.market_time import FxCalendar, ReplayCursor, SourceClock, Timeframe
 from backend.market_data.corrections import Correction, SideReview, recheck, select, select_side
+from backend.market_data.exclusions import RangeCheck, RangeReview, select_range
 
 _ARCHIVE = re.compile(r"HISTDATA_COM_ASCII_([A-Z]{6})_T_([0-9]{6})\.zip", re.ASCII | re.I)
 _STAMP = re.compile(rb"[0-9]{8} (?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9](?:[0-9]{3})?")
@@ -83,12 +84,19 @@ class Month:
             raise ValueError("Changed source snapshot")
 
     def rows(self, first_sequence: int) -> Iterator[Quote]:
-        """Stream original rows with contiguous positions assigned by manifest file order."""
-        if type(first_sequence) is not int or not 0 <= first_sequence <= 2**64 - self.quality.rows:
+        """Stream retained rows without reusing any excluded physical positions."""
+        if (
+            type(first_sequence) is not int
+            or not 0 <= first_sequence <= 2**64 - self.quality.source_rows
+        ):
             raise ValueError("Every source sequence must fit uint64")
         offset = 0
         changes = {c.row: c for c in self._changes}
+        gap = self.quality.exclusion
         for number, line in enumerate(BytesIO(self._csv), start=1):
+            if gap and gap.first_row <= number <= gap.last_row:
+                offset += len(line)
+                continue
             fields = _fields(_line(line))
             if fields is None:
                 raise RuntimeError("Validated row failed to decode")
@@ -123,6 +131,7 @@ def _coverage(
     duplicates: set[int],
     order: SideOrder | SideSwitch,
     switch_offset: int,
+    exclusion: RangeCheck | None,
 ) -> tuple[Coverage, frozenset[int]]:
     """Walk a separate chronological index so even nonadjacent ties count once."""
     index.sort()
@@ -167,7 +176,13 @@ def _coverage(
             week = calendar.interval(instant, Timeframe.WEEK)
         if week is None:
             outside += end - start
-        if start and (gap := observation_gap(previous, instant, calendar)):
+        if exclusion and previous < exclusion.start <= instant:
+            # Report the approved interval once. Test each unobserved flank
+            # independently, including any scheduled closure on that side.
+            if gap := observation_gap(previous, exclusion.start, calendar):
+                gaps.append(gap)
+            previous = exclusion.end
+        if previous < instant and (gap := observation_gap(previous, instant, calendar)):
             gaps.append(gap)
         previous = instant
         start = end
@@ -192,6 +207,7 @@ def _validate(
     changes: tuple[Correction, ...],
     clock: SourceClock,
     review: SideReview | None,
+    exclusion: RangeCheck | None,
 ) -> Month | Quarantine:
     """Require a uniform layout or validate the reviewed switch against every source row."""
     order: SideOrder | SideSwitch | None = review.order if review else None
@@ -215,6 +231,13 @@ def _validate(
         stamp, wall, first, second, volume = parsed
         if stamp[:6] != month:
             return Quarantine("wrong-month", source, number)
+        try:
+            instant = clock.instant(wall)
+        except ValueError:
+            return Quarantine("source-clock", source, number, Finding.IMPORTER_DEFECT)
+        if exclusion and exclusion.skip(number, stamp, instant, first, second, volume):
+            offset += len(raw)
+            continue
         if stamp in moved:
             key = _line(raw)
             if key in originals:
@@ -222,10 +245,6 @@ def _validate(
             originals.add(key)
         if wall.microsecond:
             digits = 3
-        try:
-            instant = clock.instant(wall)
-        except ValueError:
-            return Quarantine("source-clock", source, number, Finding.IMPORTER_DEFECT)
         if review:
             if not clock.reviewed(instant):
                 raise InvalidReview
@@ -256,6 +275,8 @@ def _validate(
                         "correction-boundary", source, number, Finding.IMPORTER_DEFECT
                     )
                 instant = change.instant
+                if exclusion:
+                    exclusion.check_retained(number, instant)
                 try:
                     corrected = clock.wall_at(instant)
                 except ValueError:
@@ -293,6 +314,7 @@ def _validate(
         offset += len(raw)
     if review and (not switch_offset or len(index) != review.rows):
         raise InvalidReview
+    gap = exclusion.finish(len(index)) if exclusion else None
     if pending or any(
         c.instant and c.instant.microsecond and (not digits or len(c.original[0]) == 15)
         for c in changes
@@ -304,7 +326,7 @@ def _validate(
         return Quarantine("ambiguous-order", source)
     decoded.update(order.value.encode("ascii"))
     coverage, duplicate_offsets = _coverage(
-        data, index, origin, calendar, replacements, duplicates, order, switch_offset
+        data, index, origin, calendar, replacements, duplicates, order, switch_offset, exclusion
     )
     quality = Quality(
         instrument=instrument,
@@ -321,6 +343,7 @@ def _validate(
         rows=len(index),
         timestamp_reversals=backward,
         coverage=coverage,
+        exclusion=gap,
         corrections=tuple(
             AppliedCorrection(c.row, c.digest, c.prices is not None, c.instant is not None)
             for c in changes
@@ -363,6 +386,7 @@ def read_month(
     *,
     ledger: tuple[Correction, ...] = (),
     sides: tuple[SideReview, ...] = (),
+    ranges: tuple[RangeReview, ...] = (),
     clock: SourceClock | None = None,
 ) -> Month | Quarantine:
     """Snapshot one file read-only and return either a whole month or a safe blocking result."""
@@ -392,11 +416,15 @@ def read_month(
     try:
         changes = select(recheck(ledger), instrument, month, source)
         review = select_side(sides, instrument, month, source)
+        decision = select_range(ranges, instrument, month, source)
+        if decision and review:
+            raise InvalidReview
         if clock is None:
             clock = SourceClock(calendar.new_york, None)
         if clock.new_york is not calendar.new_york:
             return Quarantine("source-clock", source, finding=Finding.IMPORTER_DEFECT)
-        result = _validate(data, instrument, month, source, calendar, changes, clock, review)
+        check = RangeCheck(decision, clock) if decision else None
+        result = _validate(data, instrument, month, source, calendar, changes, clock, review, check)
         if isinstance(result, Quarantine):
             # Count all physical CSV records from the same verified bytes, including
             # rows after the first fault and a final row without a line terminator.

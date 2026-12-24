@@ -52,6 +52,43 @@ sides are valid in either order. All-equal, unreviewed mixed-order,
 malformed and empty files block the entire handoff. No automatic price
 sorting, timestamp repair, exclusion or gap fill occurs.
 
+## Approved interior exclusions
+
+An unresolved file stays in quarantine. Only the operator may record a
+specific Owner-approved exclusion for a verified source defect. Use the
+optional UTF-8 file `range-exclusions.csv` in the trusted patch directory,
+alongside a valid `price-review.csv` (header only if there are no row reviews).
+
+```text
+pair,source_sha256,source_rows,first_row,last_row,first_stamp,last_stamp,reason,status,evidence_sha256,approval_ref
+```
+
+Use one record per original ZIP and pair-month. Identify the uppercase pair,
+lowercase ZIP SHA-256, original physical count, inclusive one-based first
+and last rows, and exact raw labels at both endpoints. Keep the supporting
+evidence privately and verify its SHA-256 before import. Supply that digest
+and a printable private reference to the approval. Only `approved` activates
+the record. The other review statuses grant no exclusion.
+
+The one supported reason is `minute-precision-mixed-order`. The block must
+be strictly inside the file, within development, contain both column
+directions and have nondecreasing whole-minute labels. The full CSV must
+still decode. No side switch for this ZIP or row correction inside the
+block may coexist with this decision. Retained raw and corrected times
+must stay on their respective sides of the gap. Validate the remaining
+quotes normally, including their common column order.
+
+Report the excluded **labels** as a half-open UTC interval from the first
+minute through the end of the last minute. This convention supplies a
+coverage interval only. Never estimate seconds or release quotes from
+that interval. The monthly report records this interval once in
+`quality.exclusion`. Apply the ordinary gap threshold separately before
+and after it. A coverage boundary does not imply an observed quote.
+Retain the immutable ZIP and separate supporting evidence.
+For whole-file synthetic inspection use both `--patch-dir` and
+`--development-us`. Python callers pass `ranges=load_ranges(directory)`
+from `backend.market_data.exclusions` alongside the other reviews and clock.
+
 ## Reviewed column order
 
 For a development ZIP with one verified change in column order, the
@@ -144,8 +181,10 @@ Owner decision about exclusion.
 
 A successful `Month` retains the checked bytes. Use `month.quality` for
 the manifest and `month.rows(first_sequence)` for immutable observations.
-Assign contiguous uint64 positions in manifest file order, increasing the
-next starting sequence by `quality.rows`. Rows retain the archive SHA-256,
+Reserve uint64 positions in manifest file order, increasing the next
+starting sequence by `quality.source_rows`. An approved interior exclusion
+leaves its positions unused. `quality.rows` counts retained observations.
+Rows retain the archive SHA-256,
 one-based source row, raw time, precision, inclusive UTC replay position,
 exact decimal bid and ask, source volume and exact duplicate flag. Source
 volume is unavailable for analysis when `volume_available` is false.
@@ -155,7 +194,8 @@ scale for exactness and range before publishing.
 
 The ZIP and CSV digests cover the original bytes. To reproduce the ordered
 decoded SHA-256 for `histdata-month-v1`, append one ASCII line per row in
-source order, including duplicates. Join one-based row number, raw stamp,
+source order for retained observations, including duplicates. Join the
+original one-based row number, raw stamp,
 first and second decimal in **source column order**, and volume with commas.
 Use fixed-point decimal formatting preserving scale, then one LF. Finally
 append `bid-first` or `ask-first` without a newline. File compression, line
@@ -196,4 +236,5 @@ Original ZIP and CSV hashes still cover the unchanged bytes.
   populate replay, predict the end of a gap or scale a chart.
 
 The [publisher](market-publication.md) consumes validated months in source
-order. Keep every source row, including exact duplicates.
+order. Preserve every original row. Only explicitly approved exclusions
+may leave positions unused in the research stream.

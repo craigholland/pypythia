@@ -233,6 +233,12 @@ def _gaps(
                 while pair and pair[0] < end:
                     if pair[0] - last > _WIDTH:
                         result.append(Gap(Period(last, pair[0]), "NO_OBSERVATIONS"))
+                    if pair[1] >= end:
+                        # A short exclusion can split one five-minute bucket.
+                        # Keep its last point for the next imported slice.
+                        last = pair[0]
+                        pair = (pair[1], pair[1])
+                        break
                     last = pair[1]
                     pair = next(points, None)
                     if len(result) > MAX_ROWS:
