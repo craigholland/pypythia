@@ -176,12 +176,13 @@ def _coverage(
             week = calendar.interval(instant, Timeframe.WEEK)
         if week is None:
             outside += end - start
-        if exclusion and previous < exclusion.start <= instant:
-            # Report the approved interval once. Test each unobserved flank
-            # independently, including any scheduled closure on that side.
-            if gap := observation_gap(previous, exclusion.start, calendar):
-                gaps.append(gap)
-            previous = exclusion.end
+        if exclusion and previous < exclusion.intervals[0][0] <= instant:
+            # No retained observation may cross the reviewed physical run.
+            # Account independently for time before, between and after its labels.
+            for left, right in exclusion.intervals:
+                if previous < left and (gap := observation_gap(previous, left, calendar)):
+                    gaps.append(gap)
+                previous = right
         if previous < instant and (gap := observation_gap(previous, instant, calendar)):
             gaps.append(gap)
         previous = instant

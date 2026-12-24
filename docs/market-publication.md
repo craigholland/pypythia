@@ -100,13 +100,17 @@ coverage as privileged inspection data. A client may never infer future or
 restricted information from them.
 
 For a partially retained month, `quality.exclusion` binds the original
-row count, inclusive range, raw endpoints, UTC label interval, reason,
+row count, inclusive range, raw endpoints, UTC label intervals, reason,
 approval status, decision digest and evidence digest. The decision digest
 uses the same canonical JSON encoding as row reviews, including the private
 approval reference. The range length plus retained rows must equal the
 survey count. The manifest row total counts published ticks. Physical
 row numbers and sequence values can jump over a recorded exclusion.
 No tick or bar contribution is written for excluded rows.
+The minute block keeps its original `start_us` and `end_us` fields.
+Isolated seconds use `intervals`, an ordered array of two half-open
+UTC microsecond pairs. Only the individual intervals mark intersecting
+bars partial. Apply ordinary missing-time rules between them.
 
 ## Files and time
 

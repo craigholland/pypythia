@@ -44,6 +44,13 @@ LEFT = at("2024-01-31 23:50:00")
 START = at("2024-01-31 23:51:00")
 STOP = at("2024-01-31 23:53:00")
 RIGHT = at("2024-01-31 23:55:00")
+SECOND = 1_000_000
+NEGATIVE = "20240131 235138000,-.0030,-.0040,0\n"
+ZERO = "20240131 235207000,0,0,0\n"
+SECONDS = FIRST * 2 + NEGATIVE * 2 + ZERO + LAST * 2
+LABEL_A = at("2024-01-31 23:51:38")
+LABEL_B = at("2024-01-31 23:52:07")
+SPLIT = ((LABEL_A, LABEL_A + SECOND), (LABEL_B, LABEL_B + SECOND))
 
 
 def review(item):
@@ -59,6 +66,14 @@ def review(item):
         status="approved",
         evidence_sha256="d" * 64,
         approval_ref="synthetic-private-owner",
+    )
+
+
+def seconds_review(item):
+    return review(item) | dict(
+        reason="nonpositive-second-labels",
+        first_stamp="20240131 235138000",
+        last_stamp="20240131 235207000",
     )
 
 
@@ -351,8 +366,123 @@ def test_conflicting_inventory_and_revoked_decision(tmp_path, monkeypatch):
         publish(tmp_path / "revoked", [item, b], tmp_path)
 
 
+def test_isolated_seconds_preserve_positions_gaps_and_retry_identity(tmp_path):
+    _, following = inventory(tmp_path, sources(tmp_path))
+    item = fixture(tmp_path, SECONDS)
+    write_review(tmp_path)
+    assert decode(item, tmp_path).reason == "invalid-value"
+    write(tmp_path, seconds_review(item))
+    month = decode(item, tmp_path)
+    q = month.quality
+    assert q.exclusion.intervals == SPLIT and q.exclusion.count == 3
+    assert q.rows == 4 and q.source_rows == 7 and q.coverage.identical_duplicates == 2
+    assert not q.coverage.gaps
+    assert [tick.row_number for tick in month.rows(1)] == [1, 2, 6, 7]
+    out = tmp_path / "one"
+    raw = publish(out, [item, following], tmp_path)
+    assert raw == publish(tmp_path / "two", [item, following], tmp_path, 2)
+    meta = json.loads(raw)
+    block = meta["months"][0]["quality"]["exclusion"]
+    assert "start_us" not in block and "end_us" not in block
+    assert b"-.0030" not in raw and b"synthetic-private-owner" not in raw
+    assert meta["rows"] == 4 + following.rows and meta["months"][1]["first_sequence"] == 7
+    ticks = rows(out, meta, "development", "ticks")
+    assert [t["source_sequence"] for t in ticks[:5]] == [0, 1, 5, 6, 7]
+    (bar,) = [
+        b
+        for b in rows(out, meta, "development", "bars")
+        if b["timeframe"] == "5m" and b["start_us"] == LEFT
+    ]
+    assert bar["coverage"] == "partial" and bar["quote_count"] == 4
+    assert tuple(_slices(meta, Period(LABEL_A + 1, LABEL_B + 1))) == (
+        MonthSlice(Period(LABEL_A + 1, LABEL_A + SECOND), "approved-exclusion"),
+        MonthSlice(Period(LABEL_A + SECOND, LABEL_B), "imported"),
+        MonthSlice(Period(LABEL_B, LABEL_B + 1), "approved-exclusion"),
+    )
+    for invalid in (
+        None,
+        [],
+        [SPLIT[0]],
+        [*SPLIT, SPLIT[0]],
+        [SPLIT[1], SPLIT[0]],
+        [SPLIT[0], SPLIT[0]],
+        [SPLIT[0], [LABEL_B, RIGHT]],
+        [[LABEL_A + 1, LABEL_A + SECOND + 1], SPLIT[1]],
+    ):
+        block["intervals"] = invalid
+        with pytest.raises(ReadDenied):
+            tuple(_slices(meta, Period(LEFT, RIGHT)))
+
+
+def test_separate_seconds_do_not_absorb_long_unobserved_time(tmp_path):
+    text = SECONDS.replace("235051", "230101").replace("235138", "231100")
+    write_review(tmp_path)
+    item = fixture(tmp_path, text)
+    write(tmp_path, seconds_review(item) | dict(first_stamp="20240131 231100000"))
+    q = decode(item, tmp_path).quality
+    first = at("2024-01-31 23:11:00")
+    assert [(micros(g.before), micros(g.after)) for g in q.coverage.gaps] == [
+        (micros(q.coverage.first_utc), first),
+        (first + SECOND, LABEL_B),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        SECONDS.replace("-.0030", "1.3000"),
+        SECONDS.replace("-.0040", "1.4000"),
+        SECONDS.replace(NEGATIVE * 2, NEGATIVE + NEGATIVE.replace("235138000", "235139000")),
+        SECONDS.replace(NEGATIVE * 2, NEGATIVE + NEGATIVE.replace("235138000", "235138001")),
+        SECONDS.replace("235051", "235138"),
+        SECONDS.replace("235310", "235207"),
+        SECONDS.replace("-.0040,0", "-.0040,-1"),
+        SECONDS.replace("235207", "235208"),
+        TEXT,
+    ],
+)
+def test_reject_unverified_seconds_and_overreach(tmp_path, text):
+    write_review(tmp_path)
+    item = fixture(tmp_path, text)
+    write(tmp_path, seconds_review(item))
+    assert isinstance(decode(item, tmp_path), Quarantine)
+
+
+def test_seconds_need_active_nonconflicting_approval(tmp_path):
+    item = fixture(tmp_path, SECONDS)
+    record = seconds_review(item)
+    write_review(tmp_path)
+    for change in (dict(first_stamp="20240131 235138001"), dict(last_stamp=record["first_stamp"])):
+        write(tmp_path, record | change)
+        with pytest.raises(InvalidReview):
+            load_ranges(tmp_path)
+    for change in (
+        dict(first_row=2),
+        dict(last_row=6),
+        dict(source_rows=8),
+        dict(source_sha256="2" * 64),
+        dict(status="rejected"),
+        dict(status="provisional"),
+        dict(status="unresolved"),
+    ):
+        write(tmp_path, record | change)
+        assert isinstance(decode(item, tmp_path), Quarantine)
+    write(tmp_path, record)
+    for scope in (None, Period(LABEL_A + 1, RIGHT), Period(LEFT, LABEL_B + SECOND - 1)):
+        assert isinstance(decode(item, tmp_path, replace(CLOCK, development=scope)), Quarantine)
+    write_review(tmp_path, approval(item, 4))
+    assert isinstance(decode(item, tmp_path), Quarantine)
+    write_review(tmp_path)
+    write_sides(tmp_path, decision(item))
+    assert isinstance(decode(item, tmp_path), Quarantine)
+
+
+@pytest.mark.parametrize(
+    ("text", "decision_for", "intervals"),
+    [(TEXT, review, ((START, STOP),)), (SECONDS, seconds_review, SPLIT)],
+)
 @pytest.mark.skipif(os.getenv("PYPYTHIA_LIVE") != "1", reason="disposable Windows host")
-def test_partial_month_quality_and_replay_on_host(tmp_path, media):
+def test_partial_month_quality_and_replay_on_host(tmp_path, media, text, decision_for, intervals):
     home = tmp_path / "source" / "Runtime"
     try:
         manage("init")
@@ -362,10 +492,10 @@ def test_partial_month_quality_and_replay_on_host(tmp_path, media):
             "settings.json",
             cfg | {"market_policy": asdict(ReadPolicy(PLAN.revision, *PLAN.periods))},
         )
-        item = fixture(tmp_path, TEXT)
+        item = fixture(tmp_path, text)
         patch = tmp_path / "patch"
         write_review(patch)
-        write(patch, review(item))
+        write(patch, decision_for(item))
         version = market_archive.publish_archive(PLAN, [item], workers=2, patch_dir=patch)
         assert version == market_archive.publish_archive(PLAN, [item], patch_dir=patch)
         status = cli("start")
@@ -387,23 +517,23 @@ def test_partial_month_quality_and_replay_on_host(tmp_path, media):
                 metadata=headers,
                 timeout=5,
             )
-            assert [m.rows for m in report.months] == [2, 0, 2]
-            assert report.months[1].disposition == pb.MonthlyQuality.APPROVED_EXCLUSION
-            for cursor in (START, START + 1, RIGHT):
+            assert [m.rows for m in report.months] == [2] + [0] * (2 * len(intervals) - 1) + [2]
+            assert [
+                i
+                for i, m in enumerate(report.months)
+                if m.disposition == pb.MonthlyQuality.APPROVED_EXCLUSION
+            ] == list(range(1, 2 * len(intervals), 2))
+            cursors = {v for a, b in intervals for v in (a, a + 1, b)}
+            for cursor in sorted(cursors | {RIGHT}):
                 q.cursor.available_utc_us = cursor
                 req.page.request_id = f"range-{cursor}"
                 result = reader.ReadBars(req, metadata=headers, timeout=5)
                 assert len(result.series) == 6
                 for series in result.series:
-                    if cursor == START:
-                        assert not series.gaps
-                    else:
-                        (gap,) = series.gaps
-                        assert gap.reason == pb.MarketGap.APPROVED_EXCLUSION
-                        assert (gap.range.start_utc_us, gap.range.end_utc_us) == (
-                            START,
-                            min(STOP, cursor),
-                        )
+                    assert all(g.reason == pb.MarketGap.APPROVED_EXCLUSION for g in series.gaps)
+                    assert [(g.range.start_utc_us, g.range.end_utc_us) for g in series.gaps] == [
+                        (a, min(b, cursor)) for a, b in intervals if a < cursor
+                    ]
                     assert sum(b.quote_count for b in series.bars) == (4 if cursor == RIGHT else 2)
     finally:
         cleanup(home, DB)
