@@ -8,21 +8,33 @@ outside Git. The [initial migration](migrations.md) is a separate operation.
 
 ## Take a stopped snapshot
 
-1. Close the desktop and all other clients, drain submissions and stop the
-   backend. Leave the source PostgreSQL server running. Do not change settings,
-   publish files or launch another client during capture.
-2. Use a dedicated `$backupRoot` on an independent NTFS disk. Follow the
-   [exposure runbook](exposure.md) for one-time enrollment. Keep the permanent
-   `Exposure` directory separate from all replaceable sets. Do not enroll a
-   second stream when the original is offline.
-3. In PowerShell select the source and capture one set. Check every command's
-   exit code. Keep the printed ID and the matching application revision.
+Close the desktop and all other clients and drain submissions. Leave
+PostgreSQL running. Set `$sourceRuntime` to the source runtime's absolute
+path, then select it and check its state.
 
 ```powershell
 Remove-Item Env:PYPYTHIA_HOME -ErrorAction SilentlyContinue
 $env:PYPYTHIA_RUNTIME = $sourceRuntime
-& $cli stop
-if ($LASTEXITCODE) { throw 'Confirm stopped state before backup' }
+& $cli status
+if ($LASTEXITCODE) { throw 'Inspect the source before proceeding' }
+```
+
+1. If the backend is running, run `& $cli stop` once and require success.
+   If it is already stopped, skip the stop command. Investigate any other
+   state before proceeding. Confirm `& $cli status` reports `stopped`.
+2. Use a dedicated `$backupRoot` on an independent NTFS disk. Follow the
+   [exposure runbook](exposure.md) for one-time enrollment. Keep the permanent
+   `Exposure` directory separate from all replaceable sets. Do not enroll a
+   second stream when the original is offline.
+3. In the same shell, confirm the stopped state again and capture one set.
+   Do not change settings, publish files or launch another client during
+   capture. Keep the printed ID and the matching application revision.
+
+```powershell
+$status = & $cli status
+if ($LASTEXITCODE -or ($status | ConvertFrom-Json -ErrorAction Stop).state -cne 'stopped') {
+    throw 'Confirm stopped state before backup'
+}
 & $python -m backend.database sync-exposure
 if ($LASTEXITCODE) { throw 'Resolve the independent record first' }
 $setId = & $python -m backend.database backup
@@ -79,7 +91,10 @@ The restore recreates tables from installed code and verifies bytes, manifests,
 request identity, ownership and receipt contents. It rechecks the staged
 installation after reconciliation and before enabling login. If database
 startup loses its acknowledgment, cleanup checks the new cluster marker
-and attempts to stop only that cluster. Inspect any stop failure before retry.
+and attempts to stop only that cluster. Read the entire error. A cleanup
+warning means the application login, setup phase or PostgreSQL shutdown
+could not be confirmed. Keep that target isolated, verify its cluster
+identity and investigate before retrying. Never start it to test the login.
 External executables named by configuration must be available separately.
 Old process handles, PIDs, locks, readiness, launch and restart intents are
 excluded. Historical receipt and journal fields remain historical.
@@ -109,26 +124,39 @@ backend. The selected certificate follows the normal renewal path.
 & $cli receipt pending
 ```
 
-Replace the example names with saved request names. A missing receipt is
-expected for pending work. Investigate any newer surviving ledger first.
+Replace the example names with saved request names. For pending work,
+expect exit code 1 with `No committed receipt for this request`. Treat any
+other error as unresolved. Investigate any newer surviving ledger first.
 Only then explicitly retry the original name and executor on its original
 dataset. Nothing is dispatched by restore. Stop the test backend and its
 database after the rehearsal.
 
-### Disposable two-disk check
+### Disposable recovery checks
 
 Use fresh temporary storage on the runtime disk, the built clients and the
-approved test database binaries. Set the test parent only for this command.
-The test creates and removes a unique child there, takes an old snapshot,
-records later events and makes the disposable source unavailable before
-recovery. It does not use any existing installation or enrolled stream.
+approved test database binaries. Set `PYPYTHIA_LEGACY_ROOT` as described in
+the [release comparison](migrations.md#reproduce-the-release-comparison).
+Use a fresh shell with no runtime selected. Set the test parent only for
+these checks. The physical test creates and removes a unique child there,
+takes an old snapshot, records later events and makes the disposable source
+unavailable before recovery. It uses no existing installation or stream.
 
 ```powershell
 $env:PYPYTHIA_TEST_BACKUP_PARENT = $backupRoot
 $env:PYPYTHIA_LIVE = '1'
 try {
-    & $python -m pytest -q tests/test_live_backup.py -k separate_physical_disk
+    & $python -m pytest -q -rs tests/test_live_backup.py tests/test_live_migration.py `
+        tests/test_live_renewal.py tests/test_live_exposure.py tests/test_migrations.py `
+        tests/test_backup.py tests/test_exposure.py
+    if ($LASTEXITCODE) { throw 'Investigate the failed recovery check' }
 } finally {
     Remove-Item Env:PYPYTHIA_TEST_BACKUP_PARENT, Env:PYPYTHIA_LIVE
 }
 ```
+
+Require zero skips. The renewal test advances only the test supervisor's
+clock and checks the old pin and invalid token separately. Exposure tests
+use synthetic events and simulate a missing mirror and refusal replay.
+Never change the Windows clock or disconnect a physical disk. Record the
+results separately from the operator rehearsal, including any manual
+interventions and cleanup.

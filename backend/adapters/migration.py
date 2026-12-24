@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from backend.adapters import schema, snapshot
-from backend.adapters.database import pgctl, provision
+from backend.adapters.database import provision, stop_failed
 from backend.adapters.maintenance import administrator, exclusive, load
 from backend.adapters.paths import Storage, runtime_root
 from backend.adapters.runtime import read, write
@@ -71,7 +71,7 @@ def stage(root: Path, target: Storage):
     source = source_storage(root, target)
     with exclusive(source.runtime), original(source) as (settings, old):
         preferences = snapshot.preferences(settings)
-        provision(target, preferences)
+        configured = provision(target, preferences)
         try:
             with exclusive(target.runtime), administrator() as db, db.transaction():
                 expected = snapshot.inventory(source, old, target)
@@ -89,8 +89,8 @@ def stage(root: Path, target: Storage):
                     },
                 )
             write("settings.json", staged)
-        except BaseException:
-            pgctl("stop")
+        except BaseException as error:
+            stop_failed(target, configured, error)
             raise
     print("Staged with login disabled. Inspect migration.json and choose cutover or rollback.")
 

@@ -80,6 +80,21 @@ evidence, record the entire potentially affected range as uncertain.
    and retry with the same identities. A successful sync alone does not prove
    a restored snapshot was complete.
 
-The restore tests exercise the permanent tables in a disposable PostgreSQL
-cluster. Whole-installation recovery, the physical disk rehearsal and the
-application read gates have their own integration checks.
+## Reproduce refusal replay and recovery
+
+Use the [disposable recovery checks](backup.md#disposable-recovery-checks)
+for the full procedure. For the two-disk fixture alone, use the same setup
+and cleanup and select this test in the PowerShell `try` block.
+
+```powershell
+& $python -m pytest -v -rs tests/test_live_backup.py::test_separate_physical_disk
+```
+
+Require one pass and no skips. The fixture owns its own temporary installation
+and stream. It takes a snapshot at sequence 1 and simulates an unavailable
+disk probe while a second refusal commits locally. Development stays outside
+the permanent record. Reconnection advances the stream to 2. Replaying that
+refusal and adding a simulated opening advance it to 3. Restoring the old set
+without the source adds one uncertain interval at 4. Both opening intervals
+remain consumed and the refusal alone leaves its dates unchanged. No market
+read or chart UI is involved.

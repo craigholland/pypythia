@@ -14,8 +14,11 @@ import pytest
 from test_live import BIN, cleanup, cli
 from test_live_storage import DB, manage
 
+from backend.adapters import database as cluster
+from backend.adapters import migration
 from backend.adapters.journal import observed
 from backend.adapters.maintenance import administrator, load
+from backend.adapters.paths import Storage
 from backend.adapters.runtime import connection, read
 from backend.market_data import fixture
 
@@ -33,6 +36,35 @@ def database_state():
             db.execute("SELECT xmin,* FROM schema_history ORDER BY version").fetchall(),
             db.execute("SELECT rolname,rolcanlogin FROM pg_roles ORDER BY rolname").fetchall(),
         )
+
+
+def interrupted_stage(source, pending, monkeypatch):
+    target = Storage.new(None, None)
+    named = source / "Requests/request-interrupted.json"
+    saved = named.read_bytes()
+    temp = named.with_name(f"{pending}.tmp")
+    temp.hardlink_to(named)
+    control = cluster._control
+
+    def lost_stop(action, storage, cfg):
+        control(action, storage, cfg)
+        if action == "stop":
+            raise TimeoutError("Lost stop acknowledgment")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(cluster, "_control", lost_stop)
+            with pytest.raises(ValueError, match="unfinished request files") as caught:
+                migration.stage(source, target)
+        assert cluster.RecoveryNote.STOP in caught.value.__notes__
+        assert not (target.data / "postmaster.pid").exists()
+        assert temp.samefile(named) and named.stat().st_nlink == 2
+        assert temp.stem == json.loads(named.read_bytes())["submission_id"]
+        assert temp.read_bytes() == saved
+        temp.unlink()
+        assert named.read_bytes() == saved
+    finally:
+        cleanup(target.runtime, DB)
 
 
 def test_release_migration(tmp_path, monkeypatch):
@@ -82,6 +114,8 @@ def test_release_migration(tmp_path, monkeypatch):
         (source / "Requests/request-interrupted.json").write_text(
             json.dumps({"submission_id": pending, "dataset": version, "executor": "cpu"})
         )
+        select(tmp_path / "interrupted/Runtime")
+        interrupted_stage(source, pending, monkeypatch)
         select(retired)
         try:
             manage("stage", "--source", source)
