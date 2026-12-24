@@ -7,7 +7,7 @@ import re
 import stat
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,7 +24,7 @@ from backend.domain.market_bars import (
     scaled,
 )
 from backend.domain.market_quotes import IMPORTER, Finding, Gap, Quality, Quarantine, SideOrder
-from backend.domain.market_time import AVAILABILITY_RULE, SOURCE_ZONE, FxCalendar
+from backend.domain.market_time import FxCalendar, SourceClock
 from backend.market_data.histdata import Month
 
 
@@ -52,13 +52,15 @@ class Absence:
             raise ValueError("Expected approved exclusion of a verified source defect")
 
 
-def _bounds(month: str) -> tuple[int, int]:
-    """Use source months, not session-local or UTC dates, to determine completeness."""
+def _bounds(month: str, clock: SourceClock) -> tuple[int, int]:
+    """Resolve each midnight independently, including months that change offset."""
     if not re.fullmatch("[0-9]{6}", month):
         raise ValueError("Invalid source month")
-    start = datetime.strptime(month, "%Y%m").replace(tzinfo=SOURCE_ZONE)
+    start = datetime.strptime(month, "%Y%m")
     end = (start + timedelta(days=32)).replace(day=1)
-    return micros(start.astimezone(UTC)), micros(end.astimezone(UTC))
+    return micros(clock.month_start(start.year, start.month)), micros(
+        clock.month_start(end.year, end.month)
+    )
 
 
 def _encode(value):
@@ -94,12 +96,9 @@ def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, ap
         stamp = q.raw_timestamp
         if change and change.timestamp:
             original = datetime.fromisoformat(stamp[:15] + ("." + stamp[15:] if stamp[15:] else ""))
-            if (
-                plan.classify(micros(original.replace(tzinfo=SOURCE_ZONE).astimezone(UTC)))
-                != period
-            ):
+            if plan.classify(micros(month.clock.instant(original))) != period:
                 raise ValueError("Time correction crosses an access boundary")
-            stamp = q.position.available_at.astimezone(SOURCE_ZONE).replace(tzinfo=None).isoformat()
+            stamp = month.clock.wall_at(q.position.available_at).isoformat()
         canonical = quality.order == SideOrder.BID_FIRST or (change and change.prices)
         left, right = (q.bid, q.ask) if canonical else (q.ask, q.bid)
         decoded.update(f"{count},{stamp},{left:f},{right:f},{q.source_volume:f}\n".encode("ascii"))
@@ -169,6 +168,7 @@ def _build(
     files: list[dict] = []
     holes: list[Period] = []
     previous: Quality | None = None
+    clock = SourceClock(calendar.new_york, plan.periods[0] if archive else None)
     through = None
     sequence = 0
     for item in sources:
@@ -177,7 +177,7 @@ def _build(
         ):
             raise ValueError("Unresolved input blocks publication")
         name = item.month if isinstance(item, Absence) else item.quality.month
-        start, end = _bounds(name)
+        start, end = _bounds(name, clock)
         if through is None:
             bars = CompletedBars(plan, calendar, start)
         elif start != through:
@@ -196,7 +196,7 @@ def _build(
                 if (
                     q.instrument != plan.instrument
                     or q.calendar != calendar.identity
-                    or q.availability != AVAILABILITY_RULE
+                    or q.availability != clock.rule
                     or q.importer != IMPORTER
                     or not re.fullmatch("[a-f0-9]{64}", q.source_sha256)
                     or not re.fullmatch("[a-f0-9]{64}", q.csv_sha256)
@@ -245,7 +245,7 @@ def _build(
         writer=WRITER,
         importer=IMPORTER,
         calendar=calendar.identity,
-        availability=AVAILABILITY_RULE,
+        availability=clock.rule,
         instrument=plan.instrument,
         price_scale=plan.price_scale,
         revision=plan.revision,

@@ -1,23 +1,16 @@
 """Build exact bid, ask and per-observation spread bars within approved periods."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 from backend.domain.exposure import INSTRUMENTS, Period
 from backend.domain.market_quotes import GAP_THRESHOLD, Quote
 from backend.domain.market_time import BarInterval, FxCalendar, ReplayCursor, Timeframe
+from backend.domain.market_time import micros as micros
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _US = timedelta(microseconds=1)
 PERIOD_IDS = ("development", "validation", "protected-1", "protected-2")
-
-
-def micros(instant: datetime) -> int:
-    """Convert a normalized instant to signed UTC microseconds without floating point."""
-    if instant.tzinfo is not UTC:
-        raise ValueError("Expected UTC")
-    return (instant - _EPOCH) // _US
 
 
 def scaled(value: Decimal, scale: int) -> int:

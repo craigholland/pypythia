@@ -18,7 +18,7 @@ from backend.domain.exposure import Period
 from backend.domain.market_access import Development, Permit, Position, ReadControl, ReadPolicy
 from backend.domain.market_bars import PERIOD_IDS
 from backend.domain.market_replay import Candle, Contribution, MarketView, MonthSlice, Offer, Tick
-from backend.domain.market_time import AVAILABILITY_RULE, Timeframe
+from backend.domain.market_time import ARCHIVE_RULE, AVAILABILITY_RULE, Timeframe
 
 # Bound transport before libpq allocates a result. Stream catalog rows one at a time.
 _SELECT = """SELECT version,instrument,revision,
@@ -86,7 +86,10 @@ def _offer(row, approval: ReadPolicy, calendar_id: str) -> tuple[Offer, dict] | 
     if (
         revision != approval.revision
         or meta["calendar"] != calendar_id
-        or meta["availability"] != AVAILABILITY_RULE
+        or not (
+            meta["availability"] == AVAILABILITY_RULE
+            or (meta["kind"] == "histdata-fx" and meta["availability"] == ARCHIVE_RULE)
+        )
         or tuple(Period(**meta["periods"][k]) for k in PERIOD_IDS) != approval.periods
     ):
         return None
@@ -96,7 +99,7 @@ def _offer(row, approval: ReadPolicy, calendar_id: str) -> tuple[Offer, dict] | 
         revision,
         approval.development,
         calendar_id,
-        AVAILABILITY_RULE,
+        meta["availability"],
         "development",
         "development",
     )

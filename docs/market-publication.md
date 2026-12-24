@@ -16,6 +16,15 @@ optional provider disabled. Select the four approved periods independently
 in the local market policy. Publication checks the configured revision and
 periods before conversion and again before handing off for registration.
 
+The operator path automatically applies the [New York development clock](market-time.md#source-and-replay-clocks)
+to the reviewed source inventory. Check the ZIP digests against the clock
+review before scheduling. A replacement source needs a new review. Each
+worker uses the approved split and the locked zone. The coordinator resolves
+each source month boundary separately, including missing months. Coverage,
+gaps and bar completeness use elapsed UTC time. The version binds the split,
+source digests, clock rule and IANA revision even when all ticks are in winter.
+Rebuild to obtain a new version. Leave previous versions intact.
+
 From a trusted local script with a Windows main guard, pass the publication
 plan, a chronological list of source months and `workers` (default one).
 Reconcile the entire inventory with the source directory before and after

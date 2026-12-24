@@ -7,7 +7,7 @@ import re
 import stat
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -26,14 +26,14 @@ _LIMIT = 16 * 1024**2
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Correction:
-    """One approved physical row. Timestamp overrides use the source wall clock internally."""
+    """One approved physical row. Keep timestamp overrides as absolute UTC instants."""
 
     pair: str
     source: str
     row: int
     original: tuple[str, str, str]
     prices: tuple[Decimal, Decimal] | None
-    wall: datetime | None
+    instant: datetime | None
     digest: str
     fields: tuple[str, ...]
 
@@ -73,16 +73,22 @@ def _approved(record: dict[str, str], row: int) -> Correction:
         if not 0 < prices[0] <= prices[1]:
             raise InvalidReview
     original = (record["raw_stamp"], record["raw_first"], record["raw_second"])
-    wall = None
+    instant = None
     if stamp := record["verified_stamp_utc"]:
         if not re.fullmatch(
             r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3})?Z", stamp
         ):
             raise InvalidReview
-        wall = datetime.fromisoformat(stamp).astimezone(SOURCE_ZONE).replace(tzinfo=None)
-        if wall.strftime("%Y%m") != original[0][:6]:
+        instant = datetime.fromisoformat(stamp)
+        # Reject impossible months now. The selected clock makes the exact
+        # check once the reviewed development period is available.
+        fixed = instant.astimezone(SOURCE_ZONE)
+        if original[0][:6] not in (
+            fixed.strftime("%Y%m"),
+            (fixed + timedelta(hours=1)).strftime("%Y%m"),
+        ):
             raise InvalidReview
-    if prices is None and wall is None:
+    if prices is None and instant is None:
         raise InvalidReview
     digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
     return Correction(
@@ -91,7 +97,7 @@ def _approved(record: dict[str, str], row: int) -> Correction:
         row,
         original,
         prices,
-        wall,
+        instant,
         digest,
         tuple(record.values()),
     )

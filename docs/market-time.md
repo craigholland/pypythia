@@ -10,12 +10,25 @@ is unchanged.
 
 Keep the original timestamp text, file identity, row number and actual
 precision alongside the converted instant. A source stamp has no zone suffix.
-`SourceTime` interprets it at fixed UTC−05:00 all year. A quote stamped
-12:00:00 maps to 17:00:00 UTC in January and July. The New York calendar
-below has no role in that conversion.
 
-Under `histdata-recorded-time-v1`, a quote becomes available at its recorded
-instant. A whole-second value gives no evidence of the exact fraction or
+- New archive publications use `histdata-development-ny-v2`. Interpret
+  development stamps in `America/New_York` using the same pinned IANA data
+  as the session calendar. Local noon maps to 17:00 UTC in January and
+  16:00 UTC in July. Use the historical rule for the exact instant,
+  including the different US transition dates before 2007. Quarantine
+  nonexistent and ambiguous labels. The importer cannot choose a fold.
+- Determine eligibility from the original fixed UTC−05:00 interpretation
+  and the approved half-open development interval. The converted instant
+  must also be inside that interval. Keep all later periods at UTC−05:00,
+  including a label at the exclusive cutoff. A time correction supplies
+  an absolute UTC instant. Check the original and corrected instants against
+  the same access assignment and enforce the source month in its own clock.
+- Existing versions and synthetic fixtures using `histdata-recorded-time-v1`
+  retain UTC−05:00 year-round. Readers use the recorded UTC positions and
+  the version's own rule. Changing a source clock requires a new version.
+
+Both rules make a quote available at its recorded instant.
+A whole-second value gives no evidence of the exact fraction or
 delivery time. Preserve that uncertainty. Do not add artificial milliseconds.
 Changing this assumption requires a new dataset version.
 

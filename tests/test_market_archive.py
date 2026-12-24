@@ -19,6 +19,7 @@ from backend.adapters import market_catalog, runtime
 from backend.adapters.rpc import channel, metadata
 from backend.domain.market_access import ReadPolicy
 from backend.domain.market_quotes import Quarantine
+from backend.domain.market_time import ARCHIVE_RULE
 from backend.exposure import maintain
 from backend.market_archive import SurveyedMonth, _archive, publish_archive
 from backend.market_publication import Absence
@@ -52,7 +53,13 @@ def test_identical_ticks_and_bars_across_parallel_months_and_serial_stream(tmp_p
     inputs = inventory(tmp_path, items)
     a = build(tmp_path, inputs, 1)
     b = build(tmp_path, inputs, 2)
-    assert a == b and json.loads(a) == serial | {"kind": "histdata-fx"}
+    # Winter timestamps agree with the legacy fixture but the rules remain distinct.
+    for month in serial["months"]:
+        month["quality"]["availability"] = ARCHIVE_RULE
+    assert a == b and json.loads(a) == serial | {
+        "kind": "histdata-fx",
+        "availability": ARCHIVE_RULE,
+    }
     assert all(hashlib.sha256(m.path.read_bytes()).hexdigest() == m.sha256 for m in inputs)
 
 
