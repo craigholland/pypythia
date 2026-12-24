@@ -62,6 +62,12 @@ def _matches(path: Path, cert: x509.Certificate) -> bool:
     return isinstance(key, rsa.RSAPrivateKey) and key.public_key() == cert.public_key()
 
 
+def verify_pair(directory: Path) -> None:
+    """Check the selected backup identity without renewing or rewriting it."""
+    if not _matches(directory / "tls.key", _certificate(directory / "tls.pem")):
+        raise ValueError("No matching loopback key")
+
+
 def _stage(path: Path, data: bytes) -> None:
     """Flush a candidate in the protected credential directory before selection."""
     # Never reuse a leftover file's permissions or write through an old link.

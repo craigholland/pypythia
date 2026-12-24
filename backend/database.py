@@ -7,7 +7,9 @@ from backend.adapters.database import activate, pgctl, provision
 from backend.adapters.maintenance import catalog_write, upgrade
 from backend.adapters.migration import decide, stage
 from backend.adapters.paths import Storage
+from backend.backup import backup, restore
 from backend.domain.errors import ExposureFailure
+from backend.domain.exposure import Period
 from backend.exposure import maintain
 from backend.market_data import fixture
 
@@ -27,6 +29,15 @@ def main():
     commands.add_parser("upgrade")
     commands.add_parser("enroll-exposure").add_argument("--backup-root", type=Path, required=True)
     commands.add_parser("sync-exposure")
+    commands.add_parser("backup")
+    recovery = commands.add_parser("restore")
+    recovery.add_argument("--backup-root", type=Path, required=True)
+    recovery.add_argument("--set", required=True)
+    recovery.add_argument(
+        "--at-risk-us", action="append", type=int, nargs=2, required=True, metavar=("START", "END")
+    )
+    recovery.add_argument("--postgresql", type=Path)
+    recovery.add_argument("--datasets", type=Path)
     staging = commands.add_parser("stage")
     staging.add_argument("--source", type=Path, required=True)
     staging.add_argument("--postgresql", type=Path)
@@ -41,6 +52,14 @@ def main():
             provision(Storage.new(args.postgresql, args.datasets))
         elif args.action in {"start", "stop"}:
             pgctl(args.action)
+        elif args.action == "backup":
+            print(backup())
+        elif args.action == "restore":
+            periods = tuple(Period(start, end) for start, end in args.at_risk_us)
+            counts = restore(args.backup_root, args.set, periods, args.postgresql, args.datasets)
+            print(
+                f"Restored and stopped. Committed {counts['committed']}, pending {counts['pending']}."
+            )
         elif args.action == "stage":
             stage(args.source, Storage.new(args.postgresql, args.datasets))
         elif args.action in {"cutover", "rollback"}:

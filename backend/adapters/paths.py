@@ -79,10 +79,12 @@ class Storage:
         """List roots in stable initialization order."""
         return self.runtime, self.postgresql, self.datasets
 
-    def initialize(self, protect):
+    def initialize(self, protect, *, allow_empty: bool = False):
         """Create and protect each fresh root before adding its internal directories."""
         for root in self.directories():
-            root.mkdir(parents=True)
+            root.mkdir(parents=True, exist_ok=allow_empty)
+            if root.resolve(strict=True) != root or root.is_junction() or any(root.iterdir()):
+                raise ValueError("Expected an empty storage directory")
             protect(root)
         for folder in ("Config", "Credentials", "State", "Logs", "Requests"):
             (self.runtime / folder).mkdir()

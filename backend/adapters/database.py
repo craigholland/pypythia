@@ -51,6 +51,11 @@ def pgctl(action):
     """Start or stop the configured cluster and wait for pg_ctl to confirm completion."""
     cfg = read("settings.json")
     storage = Storage.configured(cfg)
+    _control(action, storage, cfg)
+
+
+def _control(action: str, storage: Storage, cfg: dict) -> None:
+    """Address only the expected, marked cluster using the selected PostgreSQL tools."""
     if (storage.data / "pythia.id").read_text() != cfg["cluster_id"]:
         raise ValueError("Wrong cluster")
     exe = Path(cfg["bin"]) / "pg_ctl.exe"
@@ -74,32 +79,52 @@ def pgctl(action):
     print(f"pg_ctl {action} completed. See pgctl.log and postgres.log.")
 
 
-def provision(storage: Storage, source: dict | None = None):
+def stop_failed(storage: Storage, cfg: dict, error: BaseException) -> None:
+    """Stop a partial launch using the original locations, preserving the first error."""
+    try:
+        if (storage.data / "postmaster.pid").exists():
+            _control("stop", storage, cfg)
+    except Exception as failure:
+        error.add_note(
+            f"Inspect the failed installation. PostgreSQL stop failed ({type(failure).__name__})."
+        )
+
+
+def provision(
+    storage: Storage, source: dict | None = None, *, restored: dict[str, bytes] | None = None
+):
     """Initialize fresh protected roots, bootstrap PostgreSQL and select the first fixture."""
     directory = Path(os.environ["PYPYTHIA_PGBIN"]).resolve(strict=True)
-    storage.initialize(protect)
-    credentials()
+    storage.initialize(protect, allow_empty=restored is not None)
+    if restored is None:
+        credentials()
+    else:
+        if source is None:
+            raise ValueError("Restore requires a disabled target")
+        for name in ("admin.password", "db.password", "token", "tls.pem", "tls.key"):
+            with credential(name).open("xb") as file:
+                file.write(restored[name])
+                file.flush()
+                os.fsync(file.fileno())
     cluster_id = secrets.token_hex(16)
     with socket.socket() as a, socket.socket() as b, socket.socket() as c:
         for sock in [a, b, c]:
             sock.bind(("127.0.0.1", 0))
         db, api, ext = [sock.getsockname()[1] for sock in [a, b, c]]
-    write(
-        "settings.json",
-        {
-            "workers": 1,
-            "runtime_id": cluster_id,
-            **(source or {}),
-            "database": schema.DATABASE,
-            "phase": "building",
-            "bin": str(directory),
-            "roots": storage.settings(),
-            "cluster_id": cluster_id,
-            "port": api,
-            "pgport": db,
-            "extport": ext,
-        },
-    )
+    configured = {
+        "workers": 1,
+        "runtime_id": cluster_id,
+        **(source or {}),
+        "database": schema.DATABASE,
+        "phase": "building",
+        "bin": str(directory),
+        "roots": storage.settings(),
+        "cluster_id": cluster_id,
+        "port": api,
+        "pgport": db,
+        "extport": ext,
+    }
+    write("settings.json", configured)
     subprocess.run(
         [
             directory / "initdb.exe",
@@ -121,8 +146,8 @@ def provision(storage: Storage, source: dict | None = None):
         f.write(
             f"\nlisten_addresses='127.0.0.1'\nport={db}\nshared_buffers='32MB'\nmax_connections=15\nfsync=on\nsynchronous_commit=on\n"
         )
-    pgctl("start")
     try:
+        pgctl("start")
         setup_database(db)
         if source is None:
             version = fixture.publish(storage.datasets)
@@ -131,9 +156,10 @@ def provision(storage: Storage, source: dict | None = None):
                 conn.execute("ALTER ROLE pythia_app LOGIN")
             write("settings.json", read("settings.json") | {"phase": "active"})
             print(version)
-    except BaseException:
-        pgctl("stop")
+    except BaseException as error:
+        stop_failed(storage, configured, error)
         raise
+    return configured
 
 
 def setup_database(db: int):

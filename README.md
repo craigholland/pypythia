@@ -305,6 +305,10 @@ Schema step 3 adds permanent refusal and opening records. See the
 outage handling and the restore checkpoint. Ordinary development access
 does not need a second disk.
 
+For a stopped synthetic installation, follow the [backup and restore
+runbook](docs/backup.md). It covers verified full copies, an independent
+exposure stream, recovery into empty roots and an opt-in two-disk test.
+
 ### Backend memory
 
 With the backend stopped, edit `Config/settings.json` under the runtime root. The optional
