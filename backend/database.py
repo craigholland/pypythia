@@ -7,6 +7,8 @@ from backend.adapters.database import activate, pgctl, provision
 from backend.adapters.maintenance import catalog_write, upgrade
 from backend.adapters.migration import decide, stage
 from backend.adapters.paths import Storage
+from backend.domain.errors import ExposureFailure
+from backend.exposure import maintain
 from backend.market_data import fixture
 
 
@@ -23,6 +25,8 @@ def main():
     commands.add_parser("start")
     commands.add_parser("stop")
     commands.add_parser("upgrade")
+    commands.add_parser("enroll-exposure").add_argument("--backup-root", type=Path, required=True)
+    commands.add_parser("sync-exposure")
     staging = commands.add_parser("stage")
     staging.add_argument("--source", type=Path, required=True)
     staging.add_argument("--postgresql", type=Path)
@@ -44,6 +48,9 @@ def main():
         elif args.action == "upgrade":
             upgrade()
             print("Diagnostic ledger is up to date.")
+        elif args.action in {"enroll-exposure", "sync-exposure"}:
+            marker = maintain(getattr(args, "backup_root", None))
+            print(f"Verified exposure sequence {marker.sequence} ({marker.digest})")
         else:
             with catalog_write() as storage:
                 if args.action == "publish":
@@ -51,7 +58,7 @@ def main():
                 else:
                     activate(storage, args.version)
                     print("Selected for the next backend start.")
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, ExposureFailure) as exc:
         parser.error(str(exc))
 
 

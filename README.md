@@ -297,6 +297,11 @@ Publication and activation require a current, available database. Keep
 [provider receipt ownership](docs/providers.md#identity-upgrade-and-rollback)
 intact across both paths.
 
+Schema step 3 adds permanent refusal and opening records. See the
+[exposure runbook](docs/exposure.md) for independent storage enrollment,
+outage handling and the restore checkpoint. Ordinary development access
+does not need a second disk.
+
 ### Backend memory
 
 With the backend stopped, edit `Config/settings.json` under the runtime root. The optional

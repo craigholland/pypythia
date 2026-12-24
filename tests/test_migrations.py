@@ -18,7 +18,12 @@ from backend.adapters.runtime import connection
 
 
 @pytest.mark.parametrize(
-    "rows", [schema.history()[1:], [(1, "changed")], [*schema.history(), (3, "future")]]
+    "rows",
+    [
+        schema.history()[1:],
+        [(1, "changed")],
+        [*schema.history(), (len(schema.STEPS) + 1, "future")],
+    ],
 )
 def test_refuse_incompatible_history_without_writes(rows):
     def execute(query):
@@ -70,7 +75,8 @@ def test_resume_after_history_write_failure(tmp_path, monkeypatch):
         with maintenance.administrator() as db:
             db.execute("CREATE TABLE exposure_history (id int PRIMARY KEY)")
             db.execute("INSERT INTO exposure_history VALUES (1)")
-            db.execute("DELETE FROM schema_history WHERE version=2")
+            db.execute("DROP TABLE exposure_events, exposure_checkpoints")
+            db.execute("DELETE FROM schema_history WHERE version >= 2")
             db.execute("ALTER TABLE diagnostics DROP COLUMN provider_id")
             db.execute("ALTER TABLE schema_history ADD CONSTRAINT interrupt CHECK (version<2)")
             with pytest.raises(psycopg.errors.CheckViolation):
@@ -90,7 +96,7 @@ def test_resume_after_history_write_failure(tmp_path, monkeypatch):
             assert schema.version(db) == 1
             manage("upgrade")
             applied = db.execute("SELECT xmin,* FROM schema_history ORDER BY version").fetchall()
-            assert schema.version(db, current=True) == 2
+            assert schema.version(db, current=True) == len(schema.STEPS)
             manage("upgrade")
             assert (
                 db.execute("SELECT xmin,* FROM schema_history ORDER BY version").fetchall()
@@ -101,13 +107,14 @@ def test_resume_after_history_write_failure(tmp_path, monkeypatch):
                 data.stat().st_ino == published.st_ino
                 and data.stat().st_mtime_ns == published.st_mtime_ns
             )
-            db.execute("INSERT INTO schema_history VALUES (3,'future')")
+            future = len(schema.STEPS) + 1
+            db.execute("INSERT INTO schema_history VALUES (%s,'future')", (future,))
             assert "Incompatible" in manage("upgrade", error=True)
             with pytest.raises(ValueError, match="Incompatible"):
                 connection()
-            assert db.execute("SELECT digest FROM schema_history WHERE version=3").fetchone() == (
-                "future",
-            )
+            assert db.execute(
+                "SELECT digest FROM schema_history WHERE version=%s", (future,)
+            ).fetchone() == ("future",)
         dumps = list((runtime / "State").glob("pre-upgrade-*.dump"))
         assert len(dumps) == 2
         for dump in dumps:

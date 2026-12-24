@@ -13,6 +13,7 @@ from backend.adapters.paths import Storage
 from backend.adapters.runtime import job_memory_limit_bytes, limit_threads, read, write
 from backend.adapters.telemetry import monitor
 from backend.api.host import run
+from backend.exposure import mirroring
 from backend.market_data import fixture
 from backend.research_engine.engine import Engine
 from backend.workers.host import Host
@@ -55,7 +56,10 @@ def serve(current: dict, settings: dict, applied: int, writer: Writer):
         version, dataset, flag == "true", settings.get("provider"), applied // 2**20, observe
     )
     try:
-        with monitor(current["launch"], applied, bool(host.gpu_types)) as resources:
+        with (
+            mirroring(settings, storage),
+            monitor(current["launch"], applied, bool(host.gpu_types)) as resources,
+        ):
             history = Reader(writer.journal, writer.incomplete.is_set)
             run(Engine(version, ledger, host), host, settings, resources=resources, history=history)
     finally:

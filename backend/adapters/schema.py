@@ -16,6 +16,7 @@ STEPS = (
         THEN 'desktop' ELSE 'unverified' END WHERE caller_scope IS NULL;
     ALTER TABLE diagnostics ALTER COLUMN caller_scope SET NOT NULL;
     """,
+    Path(__file__).with_name("exposure.sql").read_text(encoding="utf8"),
 )
 
 
