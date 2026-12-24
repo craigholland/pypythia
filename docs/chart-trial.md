@@ -1,11 +1,11 @@
 # Six-chart rendering trial
 
-**Decision pending.** I recommend Lightweight Charts 5.4.0 for a synthetic
-integration trial if the visible TradingView credit and higher memory use
-are acceptable. It used less CPU and had lower update times on both screens.
+**Selected for [Markets](market-client.md)** — Lightweight Charts 5.4.0
+used less CPU and had lower update times on both screens.
 Apache ECharts 6.1.0 used less private memory at the end of both runs.
-Both met this short replay workload. The Owner chooses the library before
-adoption. Neither package ships with the application.
+Both met this short replay workload. The application bundles only the selected
+library and its required dependency. Its charts disable the logo. Settings →
+About → Third-party notices includes the credit, link and license texts.
 
 ## Results
 

@@ -86,6 +86,21 @@ fn command(app: &AppHandle, cmd: &str) -> Result<(), Box<dyn std::error::Error +
         "bell" => main.eval("document.querySelector('button.bell')?.click()")?,
         "mark" => main.eval("document.querySelector('.inbox .mark-shown')?.click()")?,
         "markets" => main.eval("document.querySelectorAll('nav button')[1].click()")?,
+        "chart-one" | "chart-six" | "chart-other" | "chart-deny" | "chart-refuse"
+        | "chart-check" => {
+            let window = if matches!(cmd, "chart-other" | "chart-check") {
+                secondary()?
+            } else {
+                main
+            };
+            let launch = app.state::<Runtime>().smoke_launch().ok_or("No launch")?;
+            window.eval(format!(
+                "({})('{}',{})",
+                include_str!("market-smoke.js"),
+                cmd,
+                json!(launch)
+            ))?;
+        }
         "designer" => secondary()?.eval("document.querySelectorAll('nav button')[4].click()")?,
         "results" => secondary()?.eval("document.querySelectorAll('nav button')[6].click()")?,
         "pending" => {

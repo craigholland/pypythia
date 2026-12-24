@@ -1,3 +1,4 @@
+mod market;
 use pythia_client::{events, Result};
 use serde_json::Value;
 
@@ -31,7 +32,7 @@ async fn main() {
     let executor = args.get(2).map(String::as_str).unwrap_or("cpu");
     let valid = match action {
         "open" => false,
-        "events" => true,
+        "events" | "market" => true,
         "receipt" => args.len() == 2,
         "diagnose" => args.len() <= 3,
         _ => args.len() <= 1,
@@ -40,10 +41,10 @@ async fn main() {
         eprintln!("Unexpected arguments");
         std::process::exit(2);
     }
-    let result = if action == "events" {
-        page(&args[1..]).await
-    } else {
-        pythia_client::execute(action, label, executor).await
+    let result = match action {
+        "events" => page(&args[1..]).await,
+        "market" => market::read(&args[1..]).await,
+        _ => pythia_client::execute(action, label, executor).await,
     };
     match result {
         Ok(data) => println!("{data}"),

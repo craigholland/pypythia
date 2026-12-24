@@ -1,7 +1,8 @@
 import { SystemStatus, Resources } from "./Vitals";
 import { Icon, type SymbolName } from "./Icon";
 import { timeframes, type Section, type View } from "./profile";
-import { supportsMarkets } from "./market";
+import { MarketOverview, Markets } from "./Markets";
+import type { CatalogState } from "./marketReads";
 import type { Observation } from "./runtime";
 
 const purposes = {
@@ -47,18 +48,14 @@ type ChartSelection = {
   select: (code: View["timeframe"]) => void;
 };
 
-function Markets({
-  timeframe,
-  select,
-  available,
-}: ChartSelection & { available: boolean }) {
+function InactiveMarkets({ timeframe, select }: ChartSelection) {
   return (
     <div className="board markets">
       <Region
         name="Instrument and layout"
         icon="Markets"
         area="tools"
-        unavailable={!available}
+        unavailable
       />
       <Region name="Tools" icon="Tools" area="rail" />
       <div className="charts">
@@ -111,10 +108,12 @@ function Designer() {
 
 function Overview({
   snapshot: s,
+  catalog,
   navigate,
   diagnostics,
 }: {
   snapshot: Observation;
+  catalog: CatalogState;
   navigate: (section: Section) => void;
   diagnostics: () => void;
 }) {
@@ -173,7 +172,7 @@ function Overview({
             <Icon name="Database" />
             Market Data
           </h2>
-          <p>Historical import is planned for 0.4.0.</p>
+          <MarketOverview key={catalog.id} catalog={catalog} />
         </section>
         <section className="panel">
           <h2>
@@ -201,12 +200,15 @@ export function Research({
     case "Overview":
       return <Overview {...props} />;
     case "Markets":
-      return (
+      return props.catalog.launch ? (
         <Markets
+          key={props.catalog.id}
+          catalog={props.catalog}
           timeframe={timeframe}
           select={select}
-          available={supportsMarkets(props.snapshot)}
         />
+      ) : (
+        <InactiveMarkets timeframe={timeframe} select={select} />
       );
     case "Expression Designer":
       return <Designer />;
