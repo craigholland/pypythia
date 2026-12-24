@@ -241,3 +241,43 @@ fn paging_limits_apply_before_returning_any_data() {
         assert!(Paging::start(page).is_err());
     }
 }
+
+#[test]
+fn timing_and_coverage_span_the_entire_read() {
+    let (request, mut p) = pair("empty");
+    let gap = &mut p.series[0].gaps[0];
+    gap.known_at.as_mut().unwrap().available_utc_us = gap.range.unwrap().start_utc_us;
+    assert!(check(&request, &[p]).is_err());
+    let (request, mut p) = pair("delayed");
+    p.series[0].bars[0].available = p.cursor;
+    assert!(check(&request, std::slice::from_ref(&p)).is_err());
+    p.series[0].bars.clear();
+    assert!(check(&request, &[p]).is_err());
+    let (request, mut first) = pair("six");
+    let mut last = first.clone();
+    first.page.as_mut().unwrap().next = vec![1];
+    last.page
+        .as_mut()
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap()
+        .continuation = vec![1];
+    first.series[0].bars.clear();
+    for series in &mut last.series[1..] {
+        series.bars.clear();
+    }
+    check(&request, &[first, last]).unwrap();
+}
+
+#[test]
+fn immutable_catalog_rules_apply_across_pages() {
+    let first: DatasetPage = round_trip(&cases()["catalog"]["response"]);
+    let mut last = first.clone();
+    let span = last.entries[0].development.as_mut().unwrap();
+    span.start_utc_us = span.end_utc_us;
+    span.end_utc_us = Some(span.start_utc_us.unwrap() + 1);
+    validate::catalog(&last, std::slice::from_ref(&first)).unwrap();
+    last.entries[0].price_scale = Some(0);
+    assert!(validate::catalog(&last, &[first]).is_err());
+}

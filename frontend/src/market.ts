@@ -122,7 +122,7 @@ function pages<T>(
   request: unknown,
   replies: unknown,
   policy: string | undefined,
-  read: (value: Record<string, unknown>, limit: number) => T,
+  read: (value: Record<string, unknown>, limit: number, single: boolean) => T,
 ) {
   const expected = header(request);
   const all = rows(replies);
@@ -143,25 +143,42 @@ function pages<T>(
     expected.continuation = next;
     return {
       page: { request, snapshotId, policyRevision: policy, next },
-      ...read(r, expected.limit),
+      ...read(r, expected.limit, all.length === 1),
     };
   });
 }
 
 export function parseCatalog(input: unknown, replies: unknown) {
-  return pages(object(input).page, replies, undefined, (r, limit) => {
+  let previous:
+    | { instrument: string; version: string; end: bigint; rules: string }
+    | undefined;
+  return pages(object(input).page, replies, undefined, (r, limit, single) => {
     const entries = rows(r.entries);
-    check(entries.length <= limit);
+    check(entries.length <= limit && (single || entries.length > 0));
     return {
       entries: entries.map((value) => {
         const entry = object(value);
-        return {
-          key: key(entry.key),
-          development: range(entry.development),
+        const dataset = key(entry.key);
+        const development = range(entry.development);
+        const start = BigInt(development.startUtcUs);
+        const details = {
           priceScale: uint(entry.priceScale),
           calendarId: id(entry.calendarId),
           availabilityRule: id(entry.availabilityRule),
         };
+        const rules = JSON.stringify(details);
+        if (previous) {
+          check(
+            dataset.instrument > previous.instrument ||
+              (dataset.instrument === previous.instrument &&
+                (dataset.version > previous.version ||
+                  (dataset.version === previous.version &&
+                    start >= previous.end &&
+                    rules === previous.rules))),
+          );
+        }
+        previous = { ...dataset, end: BigInt(development.endUtcUs), rules };
+        return { key: dataset, development, ...details };
       }),
     };
   });
@@ -179,43 +196,50 @@ function selection(q: Record<string, unknown>) {
 export function parseQuality(input: unknown, replies: unknown) {
   const req = object(input);
   const selected = selection(req);
-  return pages(req.page, replies, selected.policyRevision, (r, limit) => {
-    same(key(r.key), selected.key);
-    same(range(r.range), selected.range);
-    const months = rows(r.months);
-    check(months.length <= limit);
-    return {
-      key: selected.key,
-      range: selected.range,
-      months: months.map((value) => {
-        const m = object(value);
-        const span = range(m.range);
-        check(
-          BigInt(span.startUtcUs) >= BigInt(selected.range.startUtcUs) &&
-            BigInt(span.endUtcUs) <= BigInt(selected.range.endUtcUs),
-        );
-        return {
-          range: span,
-          disposition: oneOf(
-            m.disposition,
-            "IMPORTED",
-            "APPROVED_EXCLUSION",
-            "MISSING",
-          ),
-          rows: total(m.rows),
-          repeatedTimestamps: total(m.repeatedTimestamps),
-          identicalDuplicates: total(m.identicalDuplicates),
-          timestampReversals: total(m.timestampReversals),
-          unexplainedGaps: total(m.unexplainedGaps),
-          outsideSession: total(m.outsideSession),
-          volumeAvailable: flag(m.volumeAvailable),
-          tiedGroups: total(m.tiedGroups),
-          differingPriceGroups: total(m.differingPriceGroups),
-          scheduledClosures: total(m.scheduledClosures),
-        };
-      }),
-    };
-  });
+  let earliest = BigInt(selected.range.startUtcUs);
+  return pages(
+    req.page,
+    replies,
+    selected.policyRevision,
+    (r, limit, single) => {
+      same(key(r.key), selected.key);
+      same(range(r.range), selected.range);
+      const months = rows(r.months);
+      check(months.length <= limit && (single || months.length > 0));
+      return {
+        key: selected.key,
+        range: selected.range,
+        months: months.map((value) => {
+          const m = object(value);
+          const span = range(m.range);
+          check(
+            BigInt(span.startUtcUs) >= earliest &&
+              BigInt(span.endUtcUs) <= BigInt(selected.range.endUtcUs),
+          );
+          earliest = BigInt(span.endUtcUs);
+          return {
+            range: span,
+            disposition: oneOf(
+              m.disposition,
+              "IMPORTED",
+              "APPROVED_EXCLUSION",
+              "MISSING",
+            ),
+            rows: total(m.rows),
+            repeatedTimestamps: total(m.repeatedTimestamps),
+            identicalDuplicates: total(m.identicalDuplicates),
+            timestampReversals: total(m.timestampReversals),
+            unexplainedGaps: total(m.unexplainedGaps),
+            outsideSession: total(m.outsideSession),
+            volumeAvailable: flag(m.volumeAvailable),
+            tiedGroups: total(m.tiedGroups),
+            differingPriceGroups: total(m.differingPriceGroups),
+            scheduledClosures: total(m.scheduledClosures),
+          };
+        }),
+      };
+    },
+  );
 }
 
 function total(value: unknown = "0") {
@@ -258,7 +282,25 @@ function ohlc(value: unknown) {
   };
 }
 
-function series(value: unknown, effective: Cursor, limit: number) {
+// Retain ordering across pages even when a clock has no rows on one
+// page. A bar precedes a gap with the same start.
+type Progress = {
+  barEnd?: bigint;
+  gapEnd?: bigint;
+  lastBar?: bigint;
+  lastGap?: bigint;
+};
+
+function series(
+  value: unknown,
+  effective: Cursor,
+  limit: number,
+  bounds: ReturnType<typeof range>,
+  progress: Progress,
+) {
+  const { lastBar, lastGap } = progress;
+  const left = BigInt(bounds.startUtcUs),
+    right = BigInt(bounds.endUtcUs);
   const s = object(value);
   const bars = rows(s.bars),
     gaps = rows(s.gaps);
@@ -272,13 +314,21 @@ function series(value: unknown, effective: Cursor, limit: number) {
       const b = object(item);
       const available = cursor(b.available);
       const interval = range(b.interval);
+      const start = BigInt(interval.startUtcUs),
+        end = BigInt(interval.endUtcUs);
+      check(
+        start < right &&
+          end > left &&
+          start <= BigInt(available.availableUtcUs),
+      );
+      check(progress.barEnd === undefined || progress.barEnd <= start);
+      check(lastGap === undefined || lastGap < start);
+      progress.lastBar = start;
+      progress.barEnd = end;
       const status = oneOf(b.status, "FINAL", "DEVELOPING");
       const quoteCount = count(b.quoteCount);
       check(quoteCount !== "0" && !after(available, effective));
-      check(
-        status !== "FINAL" ||
-          BigInt(interval.endUtcUs) <= BigInt(available.availableUtcUs),
-      );
+      check((status === "FINAL") === end <= BigInt(available.availableUtcUs));
       return {
         interval,
         available,
@@ -293,9 +343,15 @@ function series(value: unknown, effective: Cursor, limit: number) {
       const g = object(item);
       const knownAt = cursor(g.knownAt);
       const span = range(g.range);
+      const start = BigInt(span.startUtcUs),
+        end = BigInt(span.endUtcUs);
+      check(start >= left && end <= right);
+      check(progress.gapEnd === undefined || progress.gapEnd <= start);
+      check(lastBar === undefined || lastBar <= start);
+      progress.lastGap = start;
+      progress.gapEnd = end;
       check(
-        !after(knownAt, effective) &&
-          BigInt(span.endUtcUs) <= BigInt(effective.availableUtcUs),
+        !after(knownAt, effective) && end <= BigInt(knownAt.availableUtcUs),
       );
       return {
         range: span,
@@ -315,32 +371,54 @@ export function parseBarRead(input: unknown, replies: unknown) {
   const req = object(input);
   const selected = query(req.query);
   let binding: string | undefined;
-  return pages(req.page, replies, selected.policyRevision, (r, limit) => {
-    same(query(r.query), selected);
-    const effective = cursor(r.cursor);
-    if (selected.advanceOneQuote) {
-      check(
-        after(effective, selected.cursor) &&
-          BigInt(effective.availableUtcUs) >=
-            BigInt(selected.range.startUtcUs) &&
-          BigInt(effective.availableUtcUs) < BigInt(selected.range.endUtcUs),
+  const progress: Progress[] = selected.timeframes.map(() => ({}));
+  const result = pages(
+    req.page,
+    replies,
+    selected.policyRevision,
+    (r, limit, single) => {
+      same(query(r.query), selected);
+      const effective = cursor(r.cursor);
+      if (selected.advanceOneQuote) {
+        check(
+          after(effective, selected.cursor) &&
+            BigInt(effective.availableUtcUs) >=
+              BigInt(selected.range.startUtcUs) &&
+            BigInt(effective.availableUtcUs) < BigInt(selected.range.endUtcUs),
+        );
+      } else same(effective, selected.cursor);
+      const priceScale = uint(r.priceScale);
+      const all = rows(r.series);
+      check(all.length === progress.length);
+      const clocks = all.map((item, i) =>
+        series(item, effective, limit, selected.range, progress[i]),
       );
-    } else same(effective, selected.cursor);
-    const priceScale = uint(r.priceScale);
-    const clocks = rows(r.series).map((item) => series(item, effective, limit));
-    same(
-      clocks.map((s) => s.timeframe),
-      selected.timeframes,
+      check(single || clocks.some((s) => s.bars.length || s.gaps.length));
+      same(
+        clocks.map((s) => s.timeframe),
+        selected.timeframes,
+      );
+      const signature = JSON.stringify([
+        effective,
+        priceScale,
+        clocks.map((s) => s.coverage),
+      ]);
+      binding ??= signature;
+      check(binding === signature);
+      return { query: selected, priceScale, cursor: effective, series: clocks };
+    },
+  );
+  for (const [i, clock] of result[0].series.entries()) {
+    const observed = progress[i].barEnd !== undefined;
+    const missing = result.some((p) =>
+      p.series[i].gaps.some((g) => g.reason !== "SESSION_CLOSED"),
     );
-    const signature = JSON.stringify([
-      effective,
-      priceScale,
-      clocks.map((s) => s.coverage),
-    ]);
-    binding ??= signature;
-    check(binding === signature);
-    return { query: selected, priceScale, cursor: effective, series: clocks };
-  });
+    check(
+      clock.coverage ===
+        (!observed ? "EMPTY" : missing ? "PARTIAL" : "OBSERVED"),
+    );
+  }
+  return result;
 }
 
 export type BarRead = ReturnType<typeof parseBarRead>;

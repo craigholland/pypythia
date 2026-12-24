@@ -85,15 +85,21 @@ fn catalog_key(entry: &DatasetEntry) -> Result<(&str, &str, i64)> {
 
 pub(super) fn catalog(p: &DatasetPage, prior: &[DatasetPage]) -> Result<()> {
     require(p.entries.len() <= limit(&p.page, !p.entries.is_empty())?)?;
-    let mut previous = prior
-        .last()
-        .and_then(|x| x.entries.last())
-        .map(catalog_key)
-        .transpose()?;
+    let mut previous = prior.last().and_then(|x| x.entries.last());
     for entry in &p.entries {
         let current = catalog_key(entry)?;
-        require(previous.is_none_or(|old| old < current))?;
-        previous = Some(current);
+        if let Some(old) = previous {
+            require(catalog_key(old)? < current)?;
+            if old.key == entry.key {
+                require(
+                    bounds(old.development)?.1 <= current.2
+                        && old.price_scale == entry.price_scale
+                        && old.calendar_id == entry.calendar_id
+                        && old.availability_rule == entry.availability_rule,
+                )?;
+            }
+        }
+        previous = Some(entry);
     }
     Ok(())
 }
@@ -141,7 +147,7 @@ fn bar(b: &MarketBar, (start, end): Bounds, cursor: Position) -> Result<Bounds> 
             && complete(b.spread)
             && match b.status() {
                 Status::Final => interval.1 <= available.0,
-                Status::Developing => true,
+                Status::Developing => available.0 < interval.1,
                 Status::Unspecified => false,
             },
     )?;
@@ -155,7 +161,7 @@ fn gap(g: &MarketGap, (start, end): Bounds, cursor: Position) -> Result<Bounds> 
         g.reason() != Reason::Unspecified
             && span.0 >= start
             && span.1 <= end
-            && span.1 <= cursor.0
+            && span.1 <= known.0
             && known <= cursor,
     )?;
     Ok(span)
@@ -239,6 +245,26 @@ pub(super) fn bars(q: &BarQuery, p: &BarPage, prior: &[BarPage]) -> Result<()> {
                 && s.bars.len() + s.gaps.len() <= max,
         )?;
         rows(s, index, prior, range, cursor)?;
+        // Coverage describes the whole query. A later page may have
+        // no more bars for this clock while the other clocks continue.
+        if p.page.as_ref().ok_or(INVALID)?.next.is_empty() {
+            let mut observed = false;
+            let mut missing = false;
+            for page in prior.iter().chain(std::iter::once(p)) {
+                let series = page.series.get(index).ok_or(INVALID)?;
+                observed |= !series.bars.is_empty();
+                missing |= series
+                    .gaps
+                    .iter()
+                    .any(|g| g.reason() != Reason::SessionClosed);
+            }
+            let expected = match (observed, missing) {
+                (false, _) => Coverage::Empty,
+                (true, true) => Coverage::Partial,
+                (true, false) => Coverage::Observed,
+            };
+            require(s.coverage() == expected)?;
+        }
     }
     Ok(())
 }
