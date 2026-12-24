@@ -82,26 +82,29 @@ def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, ap
     duplicates = 0
     for q in month.rows(first):
         count += 1
+        physical = quality.physical_row(count)
         duplicates += int(q.exact_duplicate)
         if (
-            q.row_number != count
+            q.row_number != physical
             or q.raw_timestamp[:6] != quality.month
-            or q.position.sequence != first + count - 1
+            or q.position.sequence != first + physical - 1
             or q.source_sha256 != quality.source_sha256
         ):
             raise ValueError("Changed source ordering")
         at = micros(q.position.available_at)
         period = plan.classify(at)
-        change = reviews.get(count)
+        change = reviews.get(physical)
         stamp = q.raw_timestamp
         if change and change.timestamp:
             original = datetime.fromisoformat(stamp[:15] + ("." + stamp[15:] if stamp[15:] else ""))
             if plan.classify(micros(month.clock.instant(original))) != period:
                 raise ValueError("Time correction crosses an access boundary")
             stamp = month.clock.wall_at(q.position.available_at).isoformat()
-        canonical = quality.order.at(count) == SideOrder.BID_FIRST or (change and change.prices)
+        canonical = quality.order.at(physical) == SideOrder.BID_FIRST or (change and change.prices)
         left, right = (q.bid, q.ask) if canonical else (q.ask, q.bid)
-        decoded.update(f"{count},{stamp},{left:f},{right:f},{q.source_volume:f}\n".encode("ascii"))
+        decoded.update(
+            f"{physical},{stamp},{left:f},{right:f},{q.source_volume:f}\n".encode("ascii")
+        )
         bid, ask = scaled(q.bid, plan.price_scale), scaled(q.ask, plan.price_scale)
         if ask < bid:
             raise ValueError("Negative spread")
@@ -115,7 +118,7 @@ def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, ap
                 ask=ask,
                 volume=format(q.source_volume, "f"),
                 source_sha256=q.source_sha256,
-                source_row=count,
+                source_row=physical,
                 raw_timestamp=q.raw_timestamp,
                 fractional_digits=q.fractional_digits,
                 exact_duplicate=q.exact_duplicate,
@@ -167,10 +170,12 @@ def _build(
     months: list[dict] = []
     files: list[dict] = []
     holes: list[Period] = []
+    exclusions: list[Period] = []
     previous: Quality | None = None
     clock = SourceClock(calendar.new_york, plan.periods[0] if archive else None)
     through = None
     sequence = 0
+    retained = 0
     for item in sources:
         if not isinstance(item, (Month, StagedMonth, Absence)) or (
             not isinstance(item, Absence) and archive != isinstance(item, StagedMonth)
@@ -217,6 +222,19 @@ def _build(
                 else:
                     _stream(item, plan, sequence, bars, append)
                 metadata = asdict(q)
+                if q.exclusion:
+                    block = q.exclusion
+                    if (
+                        not archive
+                        or not start < block.start_us < block.end_us < end
+                        or plan.classify(block.start_us) != "development"
+                        or plan.classify(block.end_us - 1) != "development"
+                        or q.rows + block.count != block.source_rows
+                    ):
+                        raise ValueError("Invalid approved source interval")
+                    exclusions.append(Period(block.start_us, block.end_us))
+                else:
+                    del metadata["exclusion"]
                 if not q.corrections:
                     # Keep every unmodified v1 manifest byte-compatible.
                     del metadata["corrections"]
@@ -231,12 +249,14 @@ def _build(
                         prior_gap=asdict(gap) if gap else None,
                     )
                 )
-                sequence += q.rows
+                retained += q.rows
+                sequence += q.source_rows
                 previous = q
-            for period, row in bars.finish(end, holes):
+            for period, row in bars.finish(end, holes, exclusions):
                 append(period, "bars", row, row["start_us"], row["end_us"])
         files.extend(sorted(monthly_files, key=lambda f: (f["period_id"], f["name"])))
         holes = [gap for gap in holes if gap.end_us > end - 7 * 86400_000_000]
+        exclusions = [gap for gap in exclusions if gap.end_us > end - 7 * 86400_000_000]
     if not sequence:
         raise ValueError("No observations to publish")
     manifest = dict(
@@ -251,7 +271,7 @@ def _build(
         revision=plan.revision,
         periods={key: asdict(p) for key, p in zip(PERIOD_IDS, plan.periods, strict=True)},
         columns={key: value.names for key, value in SCHEMAS.items()},
-        rows=sequence,
+        rows=retained,
         months=months,
         files=files,
     )

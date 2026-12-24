@@ -153,6 +153,28 @@ class AppliedCorrection:
 
 
 @dataclass(frozen=True)
+class RangeExclusion:
+    """One verified interior source defect with an explicit UTC label interval."""
+
+    source_rows: int
+    first_row: int
+    last_row: int
+    first_stamp: str
+    last_stamp: str
+    start_us: int
+    end_us: int
+    reason: str
+    approval: str
+    review_sha256: str
+    evidence_sha256: str
+
+    @property
+    def count(self) -> int:
+        """Count every excluded physical row, including identical duplicates."""
+        return self.last_row - self.first_row + 1
+
+
+@dataclass(frozen=True)
 class Quality:
     """Price-free evidence for one verified file and its decoded stream."""
 
@@ -172,6 +194,18 @@ class Quality:
     importer: str = IMPORTER
     availability: str = AVAILABILITY_RULE
     corrections: tuple[AppliedCorrection, ...] = ()
+    exclusion: RangeExclusion | None = None
+
+    @property
+    def source_rows(self) -> int:
+        """Reserve sequence space for the entire original file."""
+        return self.rows if self.exclusion is None else self.exclusion.source_rows
+
+    def physical_row(self, ordinal: int) -> int:
+        """Map a one-based retained ordinal to the original one-based CSV row."""
+        if self.exclusion and ordinal >= self.exclusion.first_row:
+            return ordinal + self.exclusion.count
+        return ordinal
 
     def gap_to(self, following: Quality, calendar: FxCalendar) -> Gap | None:
         """Check coverage between ordered files, including entirely missing months."""

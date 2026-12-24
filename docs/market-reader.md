@@ -45,7 +45,11 @@ optional reader.
    The elapsed portion of a weekend is a scheduled closure. Missing open
    time over five minutes is a gap. A known exclusion is clipped to elapsed
    open time. Never use a future quote to finish a gap.
-5. Inspect quality separately. Counts use only each clipped source month.
+5. Inspect quality separately. A partially excluded month can contribute
+   multiple ordered slices. Only the intersection with the requested
+   interval is returned. The approved exclusion has zero quote counts.
+   Replay shows its elapsed open time as `APPROVED_EXCLUSION` and keeps
+   scheduled closures and other missing time separate.
    They may include findings after the chart cursor. Never feed these totals
    into replay, scale or chart labels.
 

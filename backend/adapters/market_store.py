@@ -106,6 +106,33 @@ def _offer(row, approval: ReadPolicy, calendar_id: str) -> tuple[Offer, dict] | 
     return Offer(scope, meta["price_scale"]), meta
 
 
+def _slices(meta: dict, span: Period) -> Iterator[MonthSlice]:
+    """Expose only intersecting coverage ranges, never source rows or approval details."""
+    for month in meta["months"]:
+        start, end = month["start_us"], month["end_us"]
+        if start >= span.end_us or end <= span.start_us:
+            continue
+        disposition = month["disposition"]
+        gap = month.get("quality", {}).get("exclusion")
+        if gap is None:
+            yield MonthSlice(Period(max(start, span.start_us), min(end, span.end_us)), disposition)
+            continue
+        left, right = gap["start_us"], gap["end_us"]
+        if (
+            disposition != "imported"
+            or not start < left < right < end
+            or gap["approval"] != "approved"
+        ):
+            raise ReadDenied
+        for a, b, kind in (
+            (start, left, "imported"),
+            (left, right, "approved-exclusion"),
+            (right, end, "imported"),
+        ):
+            if a < span.end_us and b > span.start_us:
+                yield MonthSlice(Period(max(a, span.start_us), min(b, span.end_us)), kind)
+
+
 class MarketStore:
     """Isolate PostgreSQL and Parquet from authorization and replay arithmetic."""
 
@@ -184,14 +211,7 @@ class MarketStore:
                 if f["period_id"] == "development"
             )
             span = permit.selection.period
-            months = tuple(
-                MonthSlice(
-                    Period(max(span.start_us, m["start_us"]), min(span.end_us, m["end_us"])),
-                    m["disposition"],
-                )
-                for m in meta["months"]
-                if m["start_us"] < span.end_us and m["end_us"] > span.start_us
-            )
+            months = tuple(_slices(meta, span))
         except KeyError, TypeError, ValueError:
             raise ReadDenied from None
         parts = _Partitions(self.datasets, permit, records, check)
