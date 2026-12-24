@@ -75,7 +75,7 @@ class Exposure:
         with self._sync:
             return self._reconcile()
 
-    def _reconcile(self) -> AccessHistory:
+    def _reconcile(self, survivor: AccessHistory | None = None) -> AccessHistory:
         """Recover pending openings first, then confirm the independent prefix."""
         if self._unconfirmed:
             self.local.accept(AccessHistory(tuple(self._unconfirmed.values())))
@@ -83,7 +83,9 @@ class Exposure:
         if self.mirror is None:
             raise ExposureFailure("Independent exposure record not configured")
         local = self.local.snapshot()
-        merged = self.mirror.merge(local)
+        # A replay can already have a later local tip. Verify both prefixes by
+        # identity in one transaction instead of assuming a sequence ordering.
+        merged = self.mirror.merge(local, survivor)
         if merged.checkpoint is None:
             raise ExposureFailure("Unverified independent record")
         if local.checkpoint != merged.checkpoint or len(local.events) != len(merged.events):
@@ -108,8 +110,11 @@ class Exposure:
             raise ValueError("Identify the affected periods with stable uncertainty records")
         uncertain = AccessHistory(affected)
         try:
-            self.local.accept(survivor if survivor is not None else uncertain)
-            return self.reconcile()
+            with self._sync:
+                if survivor is None:
+                    self.local.accept(uncertain)
+                # A newer checkpoint must never hide an incompatible restored prefix.
+                return self._reconcile(survivor)
         except ExposureFailure:
             self.local.accept(uncertain)
             raise

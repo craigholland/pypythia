@@ -28,8 +28,8 @@ class ExposureStore(Protocol):
 class ExposureMirror(Protocol):
     """Independent, durable evidence outside replaceable backup sets."""
 
-    def merge(self, local: AccessHistory) -> AccessHistory:
-        """Verify the prefix and commit the union, or raise ExposureFailure."""
+    def merge(self, local: AccessHistory, survivor: AccessHistory | None = None) -> AccessHistory:
+        """Verify both prefixes before committing their union, or raise ExposureFailure."""
         ...
 
 

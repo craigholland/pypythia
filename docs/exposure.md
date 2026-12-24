@@ -73,7 +73,8 @@ evidence, record the entire potentially affected range as uncertain.
    including pending records. With only an old snapshot, pass `None`. The
    service marks the affected intervals opened even if the mirror looks intact.
    Never substitute an older snapshot for a survivor.
-4. Verify the saved prefix, merge by UUID in both directions and commit the
+4. Verify both the saved and surviving prefixes against one independent
+   transaction before advancing either. Merge by UUID in both directions and commit the
    recovered records and checkpoint together. Keep activation blocked on
    missing, damaged, conflicting or unconfirmed evidence. Preserve both copies
    and retry with the same identities. A successful sync alone does not prove

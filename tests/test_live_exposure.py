@@ -9,14 +9,14 @@ from pathlib import Path
 import psycopg
 import pytest
 from test_exposure import attempt, offline, routine_and_denied
-from test_live import live as live
-from test_live_storage import manage
+from test_live import cleanup
+from test_live_storage import DB, manage
 
 from backend.adapters import exposure, exposure_mirror, maintenance, runtime
 from backend.adapters.exposure_mirror import Mirror
 from backend.adapters.paths import Storage
 from backend.domain.errors import ExposureFailure
-from backend.domain.exposure import INSTRUMENTS, Period, Reason
+from backend.domain.exposure import INSTRUMENTS, AccessHistory, Checkpoint, Period, Reason
 from backend.exposure import maintain
 from backend.research_engine.exposure import Exposure, Recorded
 
@@ -52,6 +52,18 @@ def restore_tables(db, archive):
         check=True,
         timeout=45,
     )
+
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    root = tmp_path / "Runtime"
+    monkeypatch.delenv("PYPYTHIA_HOME", raising=False)
+    monkeypatch.setenv("PYPYTHIA_RUNTIME", str(root))
+    try:
+        manage("init")
+        yield root
+    finally:
+        cleanup(root, DB)
 
 
 def test_older_backup_with_newer_independent_opening(live, tmp_path, monkeypatch):
@@ -121,3 +133,67 @@ def test_application_cannot_rewrite_or_erase_evidence(live):
             routine_and_denied(Exposure(exposure, None), Recorded.REFUSAL_FAILED)
         finally:
             admin.execute("GRANT INSERT ON exposure_events TO pythia_app")
+
+
+@pytest.mark.parametrize("operation", ["refusal", "opening", "restore"])
+def test_connection_lost_between_insert_and_commit(live, tmp_path, monkeypatch, operation):
+    monkeypatch.setattr(exposure_mirror, "independent", lambda *_: "simulated-media")
+    assert maintain(tmp_path).sequence == 0
+    settings = runtime.read("settings.json")
+    disk = Mirror.enrolled(settings, Storage.configured(settings))
+    service = Exposure(exposure, disk)
+    item = attempt(
+        {"refusal": Reason.PROTECTED, "opening": Reason.EVALUATION, "restore": Reason.UNCERTAIN}[
+            operation
+        ],
+        800,
+        900,
+    )
+    original = exposure._append
+
+    def disconnect(db, event):
+        original(db, event)
+        if event == item:
+            db.close()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(exposure, "_append", disconnect)
+        if operation == "restore":
+            with pytest.raises(ExposureFailure):
+                service.restore((item,), survivor=None)
+        else:
+            expected = Recorded.REFUSAL_FAILED if operation == "refusal" else Recorded.UNCONFIRMED
+            assert service.record(item) is expected
+    assert item not in exposure.snapshot().events
+    if operation == "opening":
+        assert disk.merge(AccessHistory(())).events == (item,)
+    if operation == "restore":
+        assert service.restore((item,), survivor=None).opened(item.period)
+    else:
+        assert service.record(item) is (
+            Recorded.REFUSED if operation == "refusal" else Recorded.OPENED
+        )
+    assert service.reconcile().events == (item,)
+
+
+@pytest.mark.parametrize("invalid", ["restored", "surviving"])
+def test_restore_checks_both_prefixes_before_advancing(live, tmp_path, monkeypatch, invalid):
+    monkeypatch.setattr(exposure_mirror, "independent", lambda *_: "simulated-media")
+    maintain(tmp_path)
+    settings = runtime.read("settings.json")
+    disk = Mirror.enrolled(settings, Storage.configured(settings))
+    first = disk.merge(AccessHistory((attempt(),)))
+    second = disk.merge(AccessHistory((attempt(),)))
+    third = disk.merge(AccessHistory((attempt(),)))
+    if invalid == "restored":
+        first = replace(first, checkpoint=Checkpoint(1, "f" * 64))
+    else:
+        second = replace(second, checkpoint=Checkpoint(2, "f" * 64))
+    exposure.accept(first)
+    risk = attempt(Reason.UNCERTAIN, 300, 400)
+    with pytest.raises(ExposureFailure):
+        Exposure(exposure, disk).restore((risk,), survivor=second)
+    history = exposure.snapshot()
+    assert history.checkpoint == first.checkpoint
+    assert history.opened(risk.period)
+    assert disk.merge(AccessHistory(())) == third

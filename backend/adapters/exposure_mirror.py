@@ -131,13 +131,14 @@ class Mirror:
         ) as exc:
             raise ExposureFailure("Independent record unavailable or damaged") from exc
 
-    def merge(self, local: AccessHistory) -> AccessHistory:
+    def merge(self, local: AccessHistory, survivor: AccessHistory | None = None) -> AccessHistory:
         """Verify every prefix, append missing IDs atomically and return the confirmed union."""
         with self._transaction() as db:
             events: dict[UUID, AccessEvent] = {}
             digest = self.initial
-            marker = local.checkpoint
-            verified = marker is None or marker == Checkpoint(0, digest)
+            sources = (local, survivor) if survivor is not None else (local,)
+            pending = {s.checkpoint for s in sources if s.checkpoint is not None}
+            pending.discard(Checkpoint(0, digest))
             for seq, key, payload, saved in db.execute("SELECT * FROM events ORDER BY sequence"):
                 item = _decode(payload)
                 digest = _digest(digest + payload)
@@ -149,14 +150,11 @@ class Mirror:
                 ):
                     raise ExposureFailure("Invalid independent sequence")
                 events[item.event_id] = item
-                if marker == Checkpoint(seq, digest):
-                    verified = True
-            if not verified or db.execute("SELECT * FROM tip").fetchall() != [
-                (len(events), digest)
-            ]:
+                pending.discard(Checkpoint(seq, digest))
+            if pending or db.execute("SELECT * FROM tip").fetchall() != [(len(events), digest)]:
                 raise ExposureFailure("Missing or incompatible independent prefix")
             previous = len(events)
-            for item in local.events:
+            for item in (event for source in sources for event in source.events):
                 if item.event_id in events:
                     if events[item.event_id] != item:
                         raise ExposureFailure("Conflicting independent event")

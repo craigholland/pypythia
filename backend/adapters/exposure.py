@@ -19,12 +19,15 @@ _COLUMNS = (
 def _transaction() -> Iterator[psycopg.Connection]:
     """Bound lock waits and translate storage failures, including a lost commit reply."""
     try:
-        with connection() as db, db.transaction():
+        with connection() as db, db.transaction() as transaction:
             db.execute("SET LOCAL lock_timeout = '2s'")
             db.execute("SET LOCAL synchronous_commit = on")
             if db.execute("SHOW fsync").fetchone() != ("on",):
                 raise ExposureFailure("Database durability is disabled")
             yield db
+        # A disconnect before COMMIT can leave the context normally without a commit.
+        if transaction.status is not psycopg.Transaction.Status.COMMITTED:
+            raise ExposureFailure("Unconfirmed local exposure transaction")
     except (psycopg.Error, OSError, KeyError, ValueError, TypeError) as exc:
         raise ExposureFailure("Local exposure history unavailable") from exc
 
