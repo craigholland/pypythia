@@ -271,6 +271,12 @@ def read_month(path: Path, calendar: FxCalendar) -> Month | Quarantine:
     except Exception:
         return Quarantine("archive-reader", source, finding=Finding.IMPORTER_DEFECT)
     try:
-        return _validate(data, instrument, month, source, calendar)
+        result = _validate(data, instrument, month, source, calendar)
+        if isinstance(result, Quarantine):
+            # Count all physical CSV records from the same verified bytes, including
+            # rows after the first fault and a final row without a line terminator.
+            rows = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
+            return Quarantine(result.reason, source, result.row_number, result.finding, rows)
+        return result
     except Exception:
         return Quarantine("decoder", source, finding=Finding.IMPORTER_DEFECT)

@@ -49,6 +49,7 @@ class Quarantine:
     source_sha256: str | None = None
     row_number: int | None = None
     finding: Finding = Finding.UNRESOLVED
+    source_rows: int | None = None
 
     def confirm_vendor_defect(self, reviewed_sha256: str) -> Quarantine:
         """Record an external determination for the same bytes without granting exclusion."""

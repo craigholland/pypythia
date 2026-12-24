@@ -42,7 +42,10 @@ row-level price swap, timestamp repair, exclusion or gap fill occurs.
 Call `backend.market_data.histdata.read_month(path, calendar)` with the
 [locked calendar](market-time.md) from `load_fx_calendar()`. A `Quarantine`
 carries a safe reason, archive digest when available and offending row
-when known. Keep unresolved inputs separate from unexpected importer
+when known. After CSV validation fails, `source_rows` counts all records
+from the same bytes, including those beyond the fault. A rejected archive
+without a countable CSV cannot establish a surveyed row count.
+Keep unresolved inputs separate from unexpected importer
 failures. Only after independent source confirmation may a reviewer call
 `confirm_vendor_defect(reviewed_sha256)` for those exact bytes. All three
 outcomes block publication. A confirmed defect still requires a separate
@@ -88,5 +91,5 @@ endings and manifest sequence offsets have no effect on this digest.
   permitted slice for bounded inspection. Never use the full report to
   populate replay, predict the end of a gap or scale a chart.
 
-The [synthetic publisher](market-publication.md) takes validated months
-in source order. Keep every source row, including exact duplicates.
+The [publisher](market-publication.md) consumes validated months in source
+order. Keep every source row, including exact duplicates.
