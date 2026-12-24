@@ -23,7 +23,7 @@ from backend.domain.market_quotes import (
     observation_gap,
 )
 from backend.domain.market_time import FxCalendar, SourceTime, Timeframe
-from backend.market_data.corrections import Correction, select
+from backend.market_data.corrections import Correction, recheck, select
 
 _ARCHIVE = re.compile(r"HISTDATA_COM_ASCII_([A-Z]{6})_T_([0-9]{6})\.zip", re.ASCII | re.I)
 _STAMP = re.compile(rb"[0-9]{8} (?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9](?:[0-9]{3})?")
@@ -330,7 +330,7 @@ def read_month(
     except Exception:
         return Quarantine("archive-reader", source, finding=Finding.IMPORTER_DEFECT)
     try:
-        changes = select(ledger, instrument, month, source)
+        changes = select(recheck(ledger), instrument, month, source)
         result = _validate(data, instrument, month, source, calendar, changes)
         if isinstance(result, Quarantine):
             # Count all physical CSV records from the same verified bytes, including

@@ -5,11 +5,13 @@ import hashlib
 import json
 import re
 import stat
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from backend.domain.errors import InvalidReview
 from backend.domain.market_time import SOURCE_ZONE
@@ -33,14 +35,35 @@ class Correction:
     prices: tuple[Decimal, Decimal] | None
     wall: datetime | None
     digest: str
+    fields: tuple[str, ...]
+
+
+def _check_evidence(record: dict[str, str]) -> None:
+    """Validate the local citation without contacting its host."""
+    for key in ("reason", "reviewer", "evidence_locator", "evidence_url"):
+        if not record[key].strip() or not record[key].isprintable():
+            raise InvalidReview
+    url = record["evidence_url"]
+    if "\\" in url or any(ch.isspace() for ch in url):
+        raise InvalidReview
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.netloc.endswith(":")
+        or parsed.port == 0
+    ):
+        raise InvalidReview
+    if ":" not in parsed.hostname:
+        labels = parsed.hostname.removesuffix(".").split(".")
+        if not all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+            raise InvalidReview
 
 
 def _approved(record: dict[str, str], row: int) -> Correction:
     """Require canonical positive sides and/or a UTC instant in the original source month."""
-    if not all(record[k].strip() for k in ("reason", "evidence_locator", "reviewer")):
-        raise InvalidReview
-    if not re.fullmatch(r"https?://[^\s/]+(?:/\S*)?", record["evidence_url"]):
-        raise InvalidReview
+    _check_evidence(record)
     left, right = record["verified_bid"], record["verified_ask"]
     prices = None
     if left or right:
@@ -62,17 +85,23 @@ def _approved(record: dict[str, str], row: int) -> Correction:
     if prices is None and wall is None:
         raise InvalidReview
     digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
-    return Correction(record["pair"], record["source_sha256"], row, original, prices, wall, digest)
+    return Correction(
+        record["pair"],
+        record["source_sha256"],
+        row,
+        original,
+        prices,
+        wall,
+        digest,
+        tuple(record.values()),
+    )
 
 
-def _parse(raw: bytes) -> tuple[Correction, ...]:
-    """Validate identity uniqueness before filtering to approved decisions."""
-    reader = csv.reader(StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
-    if len(raw) > _LIMIT or next(reader, None) != _COLUMNS:
-        raise InvalidReview
+def _decisions(records: Iterable[Sequence[str]]) -> tuple[Correction, ...]:
+    """Use one validation path for both CSV inputs and supplied snapshots."""
     seen = set()
     approved = []
-    for values in reader:
+    for values in records:
         record = dict(zip(_COLUMNS, values, strict=True))
         pair, source, number = values[:3]
         if (
@@ -104,9 +133,24 @@ def load_ledger(directory: Path) -> tuple[Correction, ...]:
         ):
             raise InvalidReview
         with path.open("rb") as f:
-            return _parse(f.read(_LIMIT + 1))
+            raw = f.read(_LIMIT + 1)
+        reader = csv.reader(StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+        if len(raw) > _LIMIT or next(reader, None) != _COLUMNS:
+            raise InvalidReview
+        return _decisions(reader)
     except OSError, ValueError, OverflowError, csv.Error:
         raise InvalidReview from None
+
+
+def recheck(ledger: tuple[Correction, ...]) -> tuple[Correction, ...]:
+    """Reconstruct the approved decisions before using a caller or worker snapshot."""
+    try:
+        checked = _decisions(c.fields for c in ledger)
+    except AttributeError, TypeError, ValueError, OverflowError:
+        raise InvalidReview from None
+    if checked != ledger:
+        raise InvalidReview
+    return checked
 
 
 def select(

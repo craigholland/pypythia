@@ -41,7 +41,10 @@ def forbidden(layer, name, module):
     ):
         return False
     if module == "backend.market_data.corrections" and name in {
+        "collections.abc.Iterable",
+        "collections.abc.Sequence",
         "csv",
+        "urllib.parse.urlsplit",
         "dataclasses.dataclass",
         "datetime.datetime",
         "decimal.Decimal",

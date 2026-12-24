@@ -160,6 +160,24 @@ def test_exact_duplicate_prices_ties_and_snapshot_drift(tmp_path):
         replace(m, _changes=()).verify_snapshot()
 
 
+def test_caller_cannot_replace_a_price_or_duplicate_a_decision(tmp_path):
+    a, _ = inventory(tmp_path, sources(tmp_path))
+    write_review(tmp_path, approval(a))
+    (entry,) = load_ledger(tmp_path)
+    altered = replace(entry, prices=(Decimal("1.2222"), Decimal("1.3333")))
+    write_review(tmp_path, approval(a) | {"verified_bid": "1.9100"})
+    alternate = load_ledger(tmp_path)
+    for forged in (
+        (entry,) + alternate,
+        (entry, altered),
+        (entry, entry),
+        (altered,),
+        (replace(entry, digest="f" * 64),),
+    ):
+        q = read_month(a.path, CALENDAR, ledger=forged)
+        assert isinstance(q, Quarantine) and q.finding == Finding.IMPORTER_DEFECT
+
+
 def test_negative_price_requires_individual_approval_and_original_order(tmp_path):
     path = tmp_path / "HISTDATA_COM_ASCII_EURUSD_T_202401.zip"
     with ZipFile(path, "w") as bundle:
@@ -188,6 +206,12 @@ def test_negative_price_requires_individual_approval_and_original_order(tmp_path
         {"verified_ask": "NaN"},
         {"verified_bid": "1e-3"},
         {"reviewer": " "},
+        {"reviewer": "\x00"},
+        {"evidence_locator": "x\x00"},
+        {"evidence_url": "https://?example.com"},
+        {"evidence_url": "https://:443/file"},
+        {"evidence_url": "https://evidence.invalid:65536/file"},
+        {"evidence_url": "https://../file"},
         {"evidence_locator": ""},
         {"evidence_url": ""},
         {"verified_stamp_utc": "2024-03-01T14:00:00Z"},

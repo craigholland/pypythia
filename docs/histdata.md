@@ -56,9 +56,10 @@ pair,source_sha256,csv_row,raw_stamp,raw_first,raw_second,reason,context_file,co
 ```
 
 - Only the operator records an Owner-approved decision as `approved`.
-  A reviewer, reason, HTTP(S) evidence URL and locator must identify
+  A printable reviewer, reason, HTTP(S) evidence URL and locator must identify
   evidence for that exact observation. Access to write this file is
-  trusted. The importer checks the record, not the outside evidence.
+  trusted. The importer validates the record locally. It accepts an ASCII
+  hostname or IP address without embedded credentials.
   `unresolved`, `provisional` and `rejected` entries have no effect.
 - Identify the six-letter pair, original lowercase ZIP SHA-256, one-based
   CSV row, exact source timestamp and both original price strings in
