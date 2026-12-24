@@ -1,6 +1,7 @@
 import { SystemStatus, Resources } from "./Vitals";
 import { Icon, type SymbolName } from "./Icon";
 import { timeframes, type Section, type View } from "./profile";
+import { supportsMarkets } from "./market";
 import type { Observation } from "./runtime";
 
 const purposes = {
@@ -19,7 +20,9 @@ function Region({
   name,
   icon,
   area,
+  unavailable = false,
 }: {
+  unavailable?: boolean;
   name: string;
   icon: SymbolName;
   area: string;
@@ -30,7 +33,11 @@ function Region({
         <Icon name={icon} />
         {name}
       </h2>
-      <Pending />
+      {unavailable ? (
+        <span className="pending">Market data unavailable</span>
+      ) : (
+        <Pending />
+      )}
     </section>
   );
 }
@@ -40,10 +47,19 @@ type ChartSelection = {
   select: (code: View["timeframe"]) => void;
 };
 
-function Markets({ timeframe, select }: ChartSelection) {
+function Markets({
+  timeframe,
+  select,
+  available,
+}: ChartSelection & { available: boolean }) {
   return (
     <div className="board markets">
-      <Region name="Instrument and layout" icon="Markets" area="tools" />
+      <Region
+        name="Instrument and layout"
+        icon="Markets"
+        area="tools"
+        unavailable={!available}
+      />
       <Region name="Tools" icon="Tools" area="rail" />
       <div className="charts">
         {timeframes.map(([code, description]) => (
@@ -185,7 +201,13 @@ export function Research({
     case "Overview":
       return <Overview {...props} />;
     case "Markets":
-      return <Markets timeframe={timeframe} select={select} />;
+      return (
+        <Markets
+          timeframe={timeframe}
+          select={select}
+          available={supportsMarkets(props.snapshot)}
+        />
+      );
     case "Expression Designer":
       return <Designer />;
     default:

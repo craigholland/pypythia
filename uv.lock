@@ -578,7 +578,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=7.2" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },
     { name = "pyarrow", specifier = ">=24" },
-    { name = "pypythia-grpc", extras = ["grpc"], url = "https://github.com/craigholland/pypythia-grpc/releases/download/1.0.0/pypythia_grpc-1.0.0-py3-none-any.whl" },
+    { name = "pypythia-grpc", extras = ["grpc"], url = "https://github.com/craigholland/pypythia-grpc/releases/download/1.1.0/pypythia_grpc-1.1.0-py3-none-any.whl" },
     { name = "pywin32", specifier = ">=311" },
     { name = "tzdata" },
 ]
@@ -593,13 +593,13 @@ dev = [
 
 [[package]]
 name = "pypythia-grpc"
-version = "1.0.0"
-source = { url = "https://github.com/craigholland/pypythia-grpc/releases/download/1.0.0/pypythia_grpc-1.0.0-py3-none-any.whl" }
+version = "1.1.0"
+source = { url = "https://github.com/craigholland/pypythia-grpc/releases/download/1.1.0/pypythia_grpc-1.1.0-py3-none-any.whl" }
 dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://github.com/craigholland/pypythia-grpc/releases/download/1.0.0/pypythia_grpc-1.0.0-py3-none-any.whl", hash = "sha256:ccc2f455d2b70086c874600e53506d883fc5ed9e26ed0b0fb0e0536608de463e" },
+    { url = "https://github.com/craigholland/pypythia-grpc/releases/download/1.1.0/pypythia_grpc-1.1.0-py3-none-any.whl", hash = "sha256:d37d2a3e0be1bed9184d114f7ced17e5a30bca4955dd71583cb8986e977bd63a" },
 ]
 
 [package.optional-dependencies]

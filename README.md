@@ -42,13 +42,18 @@ from outside contributors on a machine holding sensitive data.
 
 ### Shared contract package
 
-The [1.0.0 release](https://github.com/craigholland/pypythia-grpc/releases/tag/1.0.0)
-supplies all three v1 schemas, both synthetic fixtures and the Python bindings.
-The annotated tag resolves to `1493f3543ddb2a341a151f4e0e86f2fa0c851833`.
-The wheel `pypythia_grpc-1.0.0-py3-none-any.whl` has SHA-256
-`ccc2f455d2b70086c874600e53506d883fc5ed9e26ed0b0fb0e0536608de463e`.
+The [1.1.0 release](https://github.com/craigholland/pypythia-grpc/releases/tag/1.1.0)
+supplies all four v1 schemas, three synthetic fixtures and the Python bindings.
+The annotated tag resolves to `833f6d3c927588ddff0ade8a2f3ba8940ec114d1`.
+The wheel `pypythia_grpc-1.1.0-py3-none-any.whl` has SHA-256
+`d37d2a3e0be1bed9184d114f7ced17e5a30bca4955dd71583cb8986e977bd63a`.
 The application installs the `grpc` extra from the pinned public URL. It needs
 no sibling repository or Python protocol compiler.
+
+The [market client guide](docs/market-client.md) covers the typed catalog,
+quality and synchronized bar reads. A backend without this optional service
+leaves market data unavailable. Startup, health, events and diagnostics
+continue independently.
 
 The first check in a clean checkout installs the release using `uv.lock`.
 For a clean offline retest, use a second fresh clone with the same caches and

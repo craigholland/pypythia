@@ -73,7 +73,7 @@ generated interfaces and credential scopes.
 
 ## Worker protocol v1
 
-[worker.proto](https://github.com/craigholland/pypythia-grpc/blob/1493f3543ddb2a341a151f4e0e86f2fa0c851833/contracts/proto/pythia_api/v1/worker.proto) is the wire
+[worker.proto](https://github.com/craigholland/pypythia-grpc/blob/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/contracts/proto/pythia_api/v1/worker.proto) is the wire
 contract. Use `pythia_api.v1.worker_pb2` from the
 [verified wheel](../README.md#shared-contract-package) or use
 the schema with your own protobuf toolchain. Use binary stdin for `Command`
