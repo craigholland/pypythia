@@ -12,7 +12,7 @@ import psycopg
 from backend.adapters import backup_files as files
 from backend.adapters import backup_tables as tables
 from backend.adapters import exposure, maintenance, runtime, schema, snapshot
-from backend.adapters.database import protect, provision, stop_failed
+from backend.adapters.database import RecoveryNote, protect, provision, stop_failed
 from backend.adapters.exposure_mirror import Mirror
 from backend.adapters.exposure_volume import independent
 from backend.adapters.paths import Storage, runtime_root
@@ -188,12 +188,12 @@ def _enable(target: Storage, staged: dict, record: dict, merged: AccessHistory) 
                 with maintenance.administrator() as db:
                     db.execute("ALTER ROLE pythia_app NOLOGIN")
             except Exception:
-                error.add_note("Verify that the application login is disabled before restart.")
+                error.add_note(RecoveryNote.LOGIN)
             try:
                 if runtime.read("settings.json") == active:
                     runtime.write("settings.json", staged)
             except Exception:
-                error.add_note("Verify that the target remains in the building phase.")
+                error.add_note(RecoveryNote.PHASE)
         raise
 
 

@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from backend.adapters.database import activate, pgctl, provision
+from backend.adapters.database import RecoveryNote, activate, pgctl, provision
 from backend.adapters.maintenance import catalog_write, upgrade
 from backend.adapters.migration import decide, stage
 from backend.adapters.paths import Storage
@@ -78,7 +78,9 @@ def main():
                     activate(storage, args.version)
                     print("Selected for the next backend start.")
     except (OSError, ValueError, KeyError, ExposureFailure) as exc:
-        parser.error(str(exc))
+        notes = getattr(exc, "__notes__", ())
+        warnings = [note for note in notes if isinstance(note, RecoveryNote)]
+        parser.error("\n".join([str(exc), *warnings]))
 
 
 if __name__ == "__main__":

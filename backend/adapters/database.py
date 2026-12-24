@@ -4,6 +4,7 @@ import os
 import secrets
 import socket
 import subprocess
+from enum import StrEnum
 from pathlib import Path
 
 from backend.adapters import schema
@@ -12,6 +13,14 @@ from backend.adapters.maintenance import administrator
 from backend.adapters.paths import Storage, credential, log
 from backend.adapters.runtime import read, write
 from backend.market_data import fixture
+
+
+class RecoveryNote(StrEnum):
+    """Fixed operator instructions safe to display alongside a maintenance failure."""
+
+    LOGIN = "Verify that the application login is disabled before restart."
+    PHASE = "Verify that the target remains in the building phase."
+    STOP = "PostgreSQL shutdown is unconfirmed. Inspect the failed installation before retrying."
 
 
 def protect(root: Path):
@@ -84,10 +93,8 @@ def stop_failed(storage: Storage, cfg: dict, error: BaseException) -> None:
     try:
         if (storage.data / "postmaster.pid").exists():
             _control("stop", storage, cfg)
-    except Exception as failure:
-        error.add_note(
-            f"Inspect the failed installation. PostgreSQL stop failed ({type(failure).__name__})."
-        )
+    except Exception:
+        error.add_note(RecoveryNote.STOP)
 
 
 def provision(

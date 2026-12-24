@@ -4,11 +4,40 @@ Use disposable synthetic installations only. Keep the original checkout and a
 matched independent backup. The commands below change the database login
 on the **source** at cutover. Never point them at an operator installation.
 
+## Preserve the stopped 0.3.0 source
+
+The [current backup command](backup.md) requires the new schema. Before
+staging, take a cold copy of this disposable installation. It contains
+credentials in plain files. Use a new private directory on the separate
+NTFS disk, outside `Sets` and `Exposure`. Restrict access to the owning
+user and Local System **before** copying. Keep the copy offline.
+
+1. In the 0.3.0 checkout, use its own Python and CLI with the original
+   locator. Confirm the three paths under `roots` in `Config/settings.json`.
+   Record the build, PostgreSQL version, selected dataset and a saved
+   receipt locally. Keep all other clients, writers and tools closed.
+2. Drain requests, run `& $cli stop` and confirm `& $cli status` reports
+   stopped. Run `& $python -m backend.database stop`. Require success,
+   no `Data/postmaster.pid` and a clean shutdown reported by the matching
+   `pg_controldata -D <original-data-directory>`. Stop on any error.
+3. Copy the **entire** runtime, PostgreSQL and dataset roots together,
+   including hidden files and empty directories. Exclude installations with
+   reparse points or external tablespaces. Preserve every hard-linked name
+   as a separate copy. For this small fixture a current-user DPAPI-protected
+   archive is suitable. Verify the destination permissions and read back
+   the copy. Compare relative paths, file lengths and SHA-256 for every
+   file against the still-stopped source. Keep the checks private.
+   On any mismatch, preserve the original and repeat into a fresh directory.
+4. Run `& $python -m backend.database start` on the **original** with
+   0.3.0. Leave the backend stopped. Keep the original paths unchanged.
+   The cold copy preserves absolute settings for investigation. Never
+   start it in place, run two copies or replace a newer writer with it.
+
 ## Rehearse the move
 
-1. Close the desktop, drain all requests and stop the old backend explicitly.
-   Leave PostgreSQL running. Close other clients, publishers and maintenance
-   tools until you decide which installation to keep. Use the same local
+1. Start with the verified cold copy offline and only the original PostgreSQL
+   running. Keep the desktop, other clients, publishers and maintenance
+   tools closed until you decide which installation to keep. Use the same local
    PostgreSQL binaries and the existing Windows account. Keep the old runtime
    path in `$source`. Set `PYPYTHIA_PGBIN` and use the new checkout's Python.
 2. Choose three **absent**, absolute roots outside Git and outside all three
@@ -58,8 +87,35 @@ Unexpected source tables or receipt columns stop the move to prevent loss.
 
 ## Recovery boundary
 
-Keep the original selected if staging fails. Inspect incomplete roots and
-stop any remaining disposable postmaster before trying new locations.
+If staging fails before cutover, keep the original backend stopped.
+Inspect the incomplete target and verify that its PostgreSQL instance
+exited. If still running, confirm its cluster marker and data directory
+before stopping just that target with its own runtime selected. If identity
+is uncertain, stop the rehearsal and investigate. Retry from the original
+into three fresh destinations. Never resume a partial directory.
+
+### An interrupted 0.3.0 request
+
+If staging reports `Inspect unfinished request files`, preserve the stopped
+source including every temporary file. The old client writes `<uuid>.tmp`,
+links it to `request-<name>.json`, then removes the temporary name. A client
+interruption between the last two operations can leave both names.
+
+1. With all clients closed and a verified cold copy, inspect the original
+   `Requests` directory. Require two regular files, no reparse points, a
+   link count of exactly two and a positive `os.path.samefile` check.
+   Confirm the temporary stem equals the saved `submission_id` and verify
+   the dataset, executor and file hashes against the preserved copy.
+2. Only for that confirmed pair on the disposable source, unlink just the
+   temporary name. Verify the named request still has the original bytes.
+   Retain the cold copy. Retry staging in fresh roots and check the original
+   request ID and classification before cutover. Never resubmit to fix a file.
+3. For any other case, including a lone temporary file, leave everything
+   intact and investigate against the original ledger. Never invent a name,
+   discard an unmatched file or assume that an interrupted call did no work.
+
+### Changing writers
+
 Rollback is available only during `staged`. Once switching begins, assume
 new writes are possible. The two databases cannot commit atomically.
 If interrupted in `switching`, keep clients stopped and preserve both copies,

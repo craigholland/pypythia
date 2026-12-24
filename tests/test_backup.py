@@ -2,12 +2,15 @@
 
 import hashlib
 import os
+import sys
 from uuid import uuid4
 
 import pytest
 
-from backend import backup
+from backend import backup, database
 from backend.adapters import backup_files as files
+from backend.adapters import database as cluster
+from backend.adapters.paths import Storage
 from backend.domain.exposure import Period
 
 
@@ -58,6 +61,42 @@ def test_corrupt_sets_never_create_roots(prepared, tmp_path, fault):
     with pytest.raises(ValueError):
         backup.restore(disk, key, (Period(1, 2),))
     assert not (tmp_path / "new").exists()
+
+
+def test_restore_cli_reports_failed_cleanup_without_driver_details(tmp_path, monkeypatch, capsys):
+    target = Storage(tmp_path / "Runtime", tmp_path / "PostgreSQL", tmp_path / "Datasets")
+    target.data.mkdir(parents=True)
+    marker = target.data / "postmaster.pid"
+
+    def failed_stop(action, storage, cfg):
+        raise OSError("private stop detail")
+
+    def failed_restore(*args):
+        error = TimeoutError("Lost activation acknowledgment")
+        error.add_note("private driver note")
+        error.add_note(cluster.RecoveryNote.LOGIN)
+        error.add_note(cluster.RecoveryNote.PHASE)
+        cluster.stop_failed(target, {}, error)
+        raise error
+
+    monkeypatch.setattr(cluster, "_control", failed_stop)
+    monkeypatch.setattr(database, "restore", failed_restore)
+    argv = "database restore --backup-root test --set test --at-risk-us 1 2".split()
+    monkeypatch.setattr(sys, "argv", argv)
+    marker.touch()
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            database.main()
+    finally:
+        marker.unlink()
+    assert exit_info.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert "Lost activation acknowledgment" in output.err
+    assert "login is disabled" in output.err
+    assert "building phase" in output.err
+    assert "PostgreSQL shutdown is unconfirmed" in output.err
+    assert "private" not in output.err
 
 
 @pytest.mark.parametrize("root", ["Runtime", "PostgreSQL", "Datasets"])
