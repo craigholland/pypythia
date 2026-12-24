@@ -258,9 +258,7 @@ test("one retained view per destination, with honest empty regions", async () =>
       expect(view.textContent).toContain("Requires the optional provider.");
       expect(view.textContent).toContain("No active experiments");
       expect(view.textContent).toContain("No recent research");
-      expect(view.textContent).toContain(
-        "Historical import is planned for 0.4.0.",
-      );
+      expect(view.textContent).toContain("Market data unavailable");
     } else if (name === "Markets") {
       expect(
         Array.from(view.querySelectorAll(".chart .mono"), (a) => a.textContent),
@@ -598,6 +596,15 @@ test("settings preview, failed commit, Apply, Cancel and OK never restart the ba
     "Runtime Diagnostics",
     "About",
   ]);
+  await click(button(dialog, "About"));
+  await click(dialog.querySelector(".notices summary")!);
+  expect(dialog.querySelector(".notices")?.textContent).toContain(
+    "Copyright (с) 2025 TradingView",
+  );
+  expect(dialog.querySelector(".notices a")?.getAttribute("href")).toBe(
+    "https://www.tradingview.com/",
+  );
+  expect(dialog.querySelectorAll(".notices pre")).toHaveLength(3);
   await click(button(dialog, "Date & Time"));
   for (const select of dialog.querySelectorAll("select")) {
     await act(async () => {

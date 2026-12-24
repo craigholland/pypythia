@@ -1,5 +1,6 @@
 //! One desktop connection. A view can observe or request an action, never start a poller.
 mod archive;
+pub mod market;
 mod notifications;
 pub use notifications::Inbox;
 use notifications::Message;
@@ -146,6 +147,12 @@ impl Runtime {
     #[cfg(debug_assertions)]
     pub fn subscriber_count(&self) -> usize {
         self.connection.lock().unwrap().views.len()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn smoke_launch(&self) -> Option<String> {
+        let state = self.connection.lock().unwrap();
+        Some(state.latest.as_ref()?["launch"].as_str()?.to_owned())
     }
 
     pub async fn operate(&self, action: &str, label: &str, executor: &str) -> Reply {

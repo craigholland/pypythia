@@ -214,6 +214,8 @@ fn optional_service_failure_is_local_and_redacted() {
         .is::<Unsupported>());
     supported(&["market_snapshot_v1".into()]).unwrap();
     assert!(failure(Status::unimplemented("details")).is::<Unsupported>());
+    assert!(failure(Status::unavailable("details")).is::<Unavailable>());
+    assert!(failure(Status::not_found("details")).is::<Unavailable>());
     assert_eq!(
         failure(Status::permission_denied("private")).to_string(),
         "Market read refused."
