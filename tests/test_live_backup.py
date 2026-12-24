@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -244,7 +245,9 @@ def test_changed_source_or_unrecognized_database_is_not_published(media, tmp_pat
         cleanup(source, DB)
 
 
-@pytest.mark.parametrize("fault", ["startup", "settings", "credential", "request"])
+@pytest.mark.parametrize(
+    "fault", ["startup", "settings", "credential", "request", "login", "publish"]
+)
 def test_failed_restore_never_leaves_a_running_or_changed_target(
     media, tmp_path, monkeypatch, fault
 ):
@@ -268,6 +271,19 @@ def test_failed_restore_never_leaves_a_running_or_changed_target(
             raise failure
 
     merge = Mirror.merge
+    locked = recovery.tables.locked
+    write = runtime.write
+
+    @contextmanager
+    def interrupted_login():
+        with locked() as db:
+            yield db
+        raise TimeoutError("lost login commit acknowledgment")
+
+    def interrupted_publish(name, value):
+        write(name, value)
+        if name == "settings.json" and value["phase"] == "active":
+            raise TimeoutError("lost settings confirmation")
 
     def change(self, *args):
         result = merge(self, *args)
@@ -294,6 +310,13 @@ def test_failed_restore_never_leaves_a_running_or_changed_target(
                 with pytest.raises(TimeoutError) as lost:
                     recovery.restore(media, identity, (Period(120, 220),))
                 assert lost.value is failure
+            elif fault in {"login", "publish"}:
+                if fault == "login":
+                    patch.setattr(recovery.tables, "locked", interrupted_login)
+                else:
+                    patch.setattr(runtime, "write", interrupted_publish)
+                with pytest.raises(TimeoutError, match="lost"):
+                    recovery.restore(media, identity, (Period(120, 220),))
             else:
                 patch.setattr(Mirror, "merge", change)
                 with pytest.raises(ValueError, match="changed"):

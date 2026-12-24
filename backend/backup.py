@@ -163,24 +163,37 @@ def _enable(target: Storage, staged: dict, record: dict, merged: AccessHistory) 
     """Recheck all durable state after slow independent I/O and enable only that exact target."""
     if runtime.read("settings.json") != staged:
         raise ValueError("Staged settings changed during recovery")
-    with tables.locked() as db:
-        tables.require_disabled(db)
-        latest = tables.RecoveryStore().snapshot()
-        if (
-            snapshot.inventory(target, db) != record["inventory"]
-            or latest.checkpoint != merged.checkpoint
-            or set(latest.events) != set(merged.events)
-            or runtime.read("state.json") != record["inventory"]["state"]
-            or files.credentials(target.runtime) != record["credentials"]
-            or runtime.read("settings.json") != staged
-        ):
-            raise ValueError("Staged installation changed during recovery")
-        db.execute("ALTER ROLE pythia_app LOGIN")
+    enabling = False
+    active = staged | {"phase": "active"}
     try:
-        runtime.write("settings.json", staged | {"phase": "active"})
-    except BaseException:
-        with maintenance.administrator() as db:
-            db.execute("ALTER ROLE pythia_app NOLOGIN")
+        with tables.locked() as db:
+            tables.require_disabled(db)
+            latest = tables.RecoveryStore().snapshot()
+            if (
+                snapshot.inventory(target, db) != record["inventory"]
+                or latest.checkpoint != merged.checkpoint
+                or set(latest.events) != set(merged.events)
+                or runtime.read("state.json") != record["inventory"]["state"]
+                or files.credentials(target.runtime) != record["credentials"]
+                or runtime.read("settings.json") != staged
+            ):
+                raise ValueError("Staged installation changed during recovery")
+            enabling = True
+            db.execute("ALTER ROLE pythia_app LOGIN")
+        runtime.write("settings.json", active)
+    except BaseException as error:
+        # Either operation can succeed before its acknowledgment is lost.
+        if enabling:
+            try:
+                with maintenance.administrator() as db:
+                    db.execute("ALTER ROLE pythia_app NOLOGIN")
+            except Exception:
+                error.add_note("Verify that the application login is disabled before restart.")
+            try:
+                if runtime.read("settings.json") == active:
+                    runtime.write("settings.json", staged)
+            except Exception:
+                error.add_note("Verify that the target remains in the building phase.")
         raise
 
 
