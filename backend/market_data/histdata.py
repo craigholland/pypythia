@@ -11,7 +11,9 @@ from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
+from backend.domain.errors import InvalidReview
 from backend.domain.market_quotes import (
+    AppliedCorrection,
     Coverage,
     Finding,
     Quality,
@@ -21,6 +23,7 @@ from backend.domain.market_quotes import (
     observation_gap,
 )
 from backend.domain.market_time import FxCalendar, SourceTime, Timeframe
+from backend.market_data.corrections import Correction, recheck, select
 
 _ARCHIVE = re.compile(r"HISTDATA_COM_ASCII_([A-Z]{6})_T_([0-9]{6})\.zip", re.ASCII | re.I)
 _STAMP = re.compile(rb"[0-9]{8} (?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9](?:[0-9]{3})?")
@@ -62,12 +65,13 @@ class Month:
     _duplicate_offsets: frozenset[int] = field(repr=False)
     # Hold the original frozen evidence by reference. A modified copy must
     # go through validation again, even if the decoded price digest matches.
-    _validated: tuple[Quality, frozenset[int]] = field(repr=False)
+    _changes: tuple[Correction, ...] = field(repr=False)
+    _validated: tuple[Quality, frozenset[int], tuple[Correction, ...]] = field(repr=False)
 
     def verify_snapshot(self) -> None:
         """Require the original ZIP evidence, quality, duplicate locations and CSV bytes."""
         if (
-            (self.quality, self._duplicate_offsets) != self._validated
+            (self.quality, self._duplicate_offsets, self._changes) != self._validated
             or hashlib.sha256(self._csv).hexdigest() != self.quality.csv_sha256
             or len(self._duplicate_offsets) != self.quality.coverage.identical_duplicates
         ):
@@ -78,16 +82,21 @@ class Month:
         if type(first_sequence) is not int or not 0 <= first_sequence <= 2**64 - self.quality.rows:
             raise ValueError("Every source sequence must fit uint64")
         offset = 0
+        changes = {c.row: c for c in self._changes}
         for number, line in enumerate(BytesIO(self._csv), start=1):
             fields = _fields(_line(line))
             if fields is None:
                 raise RuntimeError("Validated row failed to decode")
             stamp, wall, first, second, volume = fields
             digits = min(len(stamp) - 15, self.quality.fractional_digits)
-            position = SourceTime(wall, digits).position(first_sequence + number - 1)
+            change = changes.get(number)
+            effective = change.wall if change and change.wall else wall
+            position = SourceTime(effective, digits).position(first_sequence + number - 1)
             bid, ask = (
                 (first, second) if self.quality.order is SideOrder.BID_FIRST else (second, first)
             )
+            if change and change.prices:
+                bid, ask = change.prices
             yield Quote(
                 self.quality.source_sha256,
                 number,
@@ -103,14 +112,18 @@ class Month:
 
 
 def _coverage(
-    data: bytes, index: list[int], origin: datetime, calendar: FxCalendar
+    data: bytes,
+    index: list[int],
+    origin: datetime,
+    calendar: FxCalendar,
+    replacements: dict[int, tuple[Decimal, Decimal]],
+    duplicates: set[int],
 ) -> tuple[Coverage, frozenset[int]]:
     """Walk a separate chronological index so even nonadjacent ties count once."""
     index.sort()
     stream = BytesIO(data)
     gaps = []
     tied = extra = differing = outside = 0
-    duplicates: set[int] = set()
     first = previous = origin + timedelta(milliseconds=index[0] // len(data))
     week = None
     start = 0
@@ -131,12 +144,13 @@ def _coverage(
                 line = _line(stream.readline())
                 if line in lines:
                     duplicates.add(offset)
-                    continue
+                    if not replacements:
+                        continue
                 lines.add(line)
                 fields = _fields(line)
                 if fields is None:
                     raise RuntimeError("Validated tie failed to decode")
-                sides.add(fields[2:4])
+                sides.add(replacements.get(offset, fields[2:4]))
             differing += len(sides) > 1
         if week is None or instant >= week.end:
             week = calendar.interval(instant, Timeframe.WEEK)
@@ -159,7 +173,12 @@ def _coverage(
 
 
 def _validate(
-    data: bytes, instrument: str, month: str, source: str, calendar: FxCalendar
+    data: bytes,
+    instrument: str,
+    month: str,
+    source: str,
+    calendar: FxCalendar,
+    changes: tuple[Correction, ...],
 ) -> Month | Quarantine:
     """Require a consistent side convention across the complete file before handing off rows."""
     order = None
@@ -168,6 +187,12 @@ def _validate(
     volume_available = False
     decoded = hashlib.sha256()
     index: list[int] = []
+    pending = {c.row: c for c in changes}
+    replacements = {}
+    # Retain duplicate identity even if a time correction splits an original tie.
+    moved = {c.original[0] for c in changes if c.wall}
+    originals: set[bytes] = set()
+    duplicates: set[int] = set()
     for number, raw in enumerate(BytesIO(data), start=1):
         parsed = _fields(_line(raw))
         if parsed is None:
@@ -175,9 +200,30 @@ def _validate(
         stamp, wall, first, second, volume = parsed
         if stamp[:6] != month:
             return Quarantine("wrong-month", source, number)
+        if stamp in moved:
+            key = _line(raw)
+            if key in originals:
+                duplicates.add(offset)
+            originals.add(key)
+        if wall.microsecond:
+            digits = 3
+        change = pending.pop(number, None)
+        if change:
+            columns = raw.split(b",")
+            if (
+                stamp,
+                columns[1].strip(b" ").decode(),
+                columns[2].strip(b" ").decode(),
+            ) != change.original:
+                raise InvalidReview
+            if change.wall:
+                wall = change.wall
+            if change.prices:
+                first, second = change.prices
+                replacements[offset] = change.prices
         if first <= 0 or second <= 0 or volume < 0:
             return Quarantine("invalid-value", source, number)
-        if first != second:
+        if first != second and not (change and change.prices):
             observed = SideOrder.BID_FIRST if first < second else SideOrder.ASK_FIRST
             if order is not None and order != observed:
                 return Quarantine("mixed-order", source, number)
@@ -185,19 +231,24 @@ def _validate(
         if previous is not None and wall < previous:
             backward += 1
         previous = wall
-        if wall.microsecond:
-            digits = 3
         scale = max(
             scale,
             len(format(first, "f").partition(".")[2]),
             len(format(second, "f").partition(".")[2]),
         )
         volume_available |= volume != 0
-        decoded.update(f"{number},{stamp},{first:f},{second:f},{volume:f}\n".encode("ascii"))
+        effective_stamp = wall.isoformat() if change and change.wall else stamp
+        decoded.update(
+            f"{number},{effective_stamp},{first:f},{second:f},{volume:f}\n".encode("ascii")
+        )
         # One integer per row, ordered by millisecond of month then unique byte offset.
         seconds = ((wall.day - 1) * 24 + wall.hour) * 3600 + wall.minute * 60 + wall.second
         index.append((seconds * 1000 + wall.microsecond // 1000) * len(data) + offset)
         offset += len(raw)
+    if pending or any(
+        c.wall and c.wall.microsecond and (not digits or len(c.original[0]) == 15) for c in changes
+    ):
+        raise InvalidReview
     if previous is None:
         return Quarantine("empty", source)
     if order is None:
@@ -205,7 +256,9 @@ def _validate(
     decoded.update(order.value.encode("ascii"))
     midnight = previous.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     origin = SourceTime(midnight, 0).position(0).available_at
-    coverage, duplicates = _coverage(data, index, origin, calendar)
+    if order is SideOrder.ASK_FIRST:
+        replacements = {pos: (ask, bid) for pos, (bid, ask) in replacements.items()}
+    coverage, duplicate_offsets = _coverage(data, index, origin, calendar, replacements, duplicates)
     quality = Quality(
         instrument=instrument,
         month=month,
@@ -220,8 +273,12 @@ def _validate(
         rows=len(index),
         timestamp_reversals=backward,
         coverage=coverage,
+        corrections=tuple(
+            AppliedCorrection(c.row, c.digest, c.prices is not None, c.wall is not None)
+            for c in changes
+        ),
     )
-    return Month(quality, data, duplicates, (quality, duplicates))
+    return Month(quality, data, duplicate_offsets, changes, (quality, duplicate_offsets, changes))
 
 
 def _payload(archive: bytes, instrument: str, month: str) -> bytes | None:
@@ -245,7 +302,9 @@ def _payload(archive: bytes, instrument: str, month: str) -> bytes | None:
         return data
 
 
-def read_month(path: Path, calendar: FxCalendar) -> Month | Quarantine:
+def read_month(
+    path: Path, calendar: FxCalendar, *, ledger: tuple[Correction, ...] = ()
+) -> Month | Quarantine:
     """Snapshot one file read-only and return either a whole month or a safe blocking result."""
     source = None
     try:
@@ -271,12 +330,15 @@ def read_month(path: Path, calendar: FxCalendar) -> Month | Quarantine:
     except Exception:
         return Quarantine("archive-reader", source, finding=Finding.IMPORTER_DEFECT)
     try:
-        result = _validate(data, instrument, month, source, calendar)
+        changes = select(recheck(ledger), instrument, month, source)
+        result = _validate(data, instrument, month, source, calendar, changes)
         if isinstance(result, Quarantine):
             # Count all physical CSV records from the same verified bytes, including
             # rows after the first fault and a final row without a line terminator.
             rows = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
             return Quarantine(result.reason, source, result.row_number, result.finding, rows)
         return result
+    except InvalidReview:
+        return Quarantine("correction-review", source, finding=Finding.IMPORTER_DEFECT)
     except Exception:
         return Quarantine("decoder", source, finding=Finding.IMPORTER_DEFECT)

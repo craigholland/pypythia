@@ -8,9 +8,11 @@ from pathlib import Path
 
 from backend.adapters.market_calendar import load_fx_calendar
 from backend.adapters.market_store import policy
+from backend.domain.errors import InvalidReview
 from backend.domain.market_access import ReadPolicy
 from backend.domain.market_bars import Publication
 from backend.domain.market_quotes import Quarantine
+from backend.market_data.corrections import Correction, load_ledger, select
 from backend.market_data.histdata import read_month
 from backend.market_publication import (
     Absence,
@@ -42,10 +44,14 @@ class _Task:
     source: SurveyedMonth | Absence
     begin: int
     first: int
+    changes: tuple[Correction, ...]
 
 
 def _schedule(
-    stage: Path, plan: Publication, sources: Sequence[SurveyedMonth | Absence]
+    stage: Path,
+    plan: Publication,
+    sources: Sequence[SurveyedMonth | Absence],
+    ledger: tuple[Correction, ...] = (),
 ) -> list[_Task]:
     """Check all names and reserve disjoint sequences before starting any writers."""
     tasks = []
@@ -58,7 +64,17 @@ def _schedule(
         elif through != start:
             raise ValueError("Account for every source month exactly once in order")
         through = end
-        tasks.append(_Task(stage, plan, source, begin, first))
+        changes = select(
+            ledger,
+            plan.instrument,
+            source.month,
+            source.sha256 if isinstance(source, SurveyedMonth) else "",
+        )
+        if changes and (
+            isinstance(source, Absence) or source.exclusion or changes[-1].row > source.rows
+        ):
+            raise InvalidReview
+        tasks.append(_Task(stage, plan, source, begin, first, changes))
         if isinstance(source, Absence):
             if source.defect:
                 raise ValueError("An excluded ZIP must be checked against its survey")
@@ -91,7 +107,7 @@ def _write(task: _Task) -> StagedMonth | Absence:
     if isinstance(source, Absence):
         return source
     calendar = load_fx_calendar()
-    month = read_month(source.path, calendar)
+    month = read_month(source.path, calendar, ledger=task.changes)
     if isinstance(month, Quarantine):
         # The trusted caller must supply the separately reviewed finding and approval.
         # A new reason, different witness row or importer fault is still a blocker.
@@ -115,23 +131,69 @@ def _write(task: _Task) -> StagedMonth | Absence:
     return stage_ticks(task.stage, task.plan, calendar, month, task.begin, task.first)
 
 
+def _review_directory(
+    pair: str, sources: Sequence[SurveyedMonth | Absence], explicit: Path | None
+) -> Path | None:
+    """Use the trusted operator inventory's conventional sibling, never the process CWD."""
+    if explicit is not None:
+        return explicit
+    roots = {
+        s.path.parent.parent
+        for s in sources
+        if isinstance(s, SurveyedMonth)
+        and s.path.parent.name.upper() == pair
+        and s.path.parent.parent.name.lower() == "histdata"
+    }
+    if not roots:
+        return None
+    if len(roots) != 1:
+        raise InvalidReview
+    (root,) = roots
+    if any(isinstance(s, SurveyedMonth) and s.path.parent != root / pair for s in sources):
+        raise InvalidReview
+    directory = root / "patch"
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise InvalidReview from None
+    return directory
+
+
 def _archive(
-    stage: Path, plan: Publication, sources: Sequence[SurveyedMonth | Absence], workers: int
+    stage: Path,
+    plan: Publication,
+    sources: Sequence[SurveyedMonth | Absence],
+    workers: int,
+    patch_dir: Path | None = None,
 ) -> bytes:
     """Consume bounded results in source order, irrespective of process completion order."""
     if type(workers) is not int or not 1 <= workers <= 24:
         raise ValueError("Expected one to 24 archive writers")
-    tasks = _schedule(stage, plan, sources)
+    directory = _review_directory(plan.instrument, sources, patch_dir)
+    ledger = load_ledger(directory) if directory is not None else ()
+    tasks = _schedule(stage, plan, sources, ledger)
     calendar = load_fx_calendar()
     if workers == 1:
-        return _build(stage, plan, calendar, map(_write, tasks), archive=True)
-    with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
-        parts = pool.map(_write, tasks, buffersize=workers * 2)
-        return _build(stage, plan, calendar, parts, archive=True)
+        raw = _build(stage, plan, calendar, map(_write, tasks), archive=True)
+    else:
+        with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
+            parts = pool.map(_write, tasks, buffersize=workers * 2)
+            raw = _build(stage, plan, calendar, parts, archive=True)
+    if directory != _review_directory(plan.instrument, sources, patch_dir) or (
+        directory is not None and load_ledger(directory) != ledger
+    ):
+        raise InvalidReview
+    return raw
 
 
 def publish_archive(
-    plan: Publication, sources: Sequence[SurveyedMonth | Absence], *, workers: int = 1
+    plan: Publication,
+    sources: Sequence[SurveyedMonth | Absence],
+    *,
+    workers: int = 1,
+    patch_dir: Path | None = None,
 ) -> str:
     """Publish under the configured local policy, with no provider or diagnostic dependency."""
     approved = ReadPolicy(plan.revision, *plan.periods)
@@ -140,7 +202,7 @@ def publish_archive(
         """Require the same local split before processing and before registration."""
         if policy() != approved:
             raise ValueError("Archive requires a matching approved split")
-        raw = _archive(stage, plan, sources, workers)
+        raw = _archive(stage, plan, sources, workers, patch_dir)
         if policy() != approved:
             raise ValueError("Archive split changed during publication")
         return raw

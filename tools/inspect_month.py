@@ -7,16 +7,21 @@ from pathlib import Path
 
 from backend.adapters.market_calendar import load_fx_calendar
 from backend.domain.market_quotes import Finding, Quarantine
+from backend.market_data.corrections import load_ledger
 from backend.market_data.histdata import read_month
 
 
 def main(args: list[str]) -> int:
     """Keep paths, source bytes, row values and internal exceptions out of both streams."""
-    if len(args) != 1:
-        print("Usage: python -m tools.inspect_month SYNTHETIC_ZIP", file=sys.stderr)
+    if len(args) != 1 and not (len(args) == 3 and args[1] == "--patch-dir"):
+        print(
+            "Usage: python -m tools.inspect_month SYNTHETIC_ZIP [--patch-dir DIRECTORY]",
+            file=sys.stderr,
+        )
         return 2
     try:
-        result = read_month(Path(args[0]), load_fx_calendar())
+        ledger = load_ledger(Path(args[2])) if len(args) == 3 else ()
+        result = read_month(Path(args[0]), load_fx_calendar(), ledger=ledger)
         if isinstance(result, Quarantine):
             print(json.dumps(asdict(result), sort_keys=True))
             return 1
