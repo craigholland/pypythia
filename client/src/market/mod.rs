@@ -36,6 +36,39 @@ impl std::fmt::Display for Unsupported {
 
 impl std::error::Error for Unsupported {}
 
+/// An authenticated scope or access check failed. Never expose server details.
+#[derive(Debug)]
+pub struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Market read refused.")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A missing version or service outage is local to this read.
+#[derive(Debug)]
+pub struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Requested market data unavailable.")
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+/// Give each new logical read an independent identity. Paging preserves it.
+pub fn first_page() -> MarketPageRequest {
+    MarketPageRequest {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        limit: 256,
+        continuation: Vec::new(),
+    }
+}
+
 fn supported(features: &[String]) -> Result<()> {
     if !features.iter().any(|s| s == "market_snapshot_v1") {
         return Err(Unsupported.into());
@@ -50,8 +83,8 @@ fn failure(status: Status) -> Box<dyn std::error::Error + Send + Sync> {
         Code::Unimplemented => return Box::new(Unsupported),
         Code::InvalidArgument => INVALID,
         Code::FailedPrecondition => STALE,
-        Code::PermissionDenied | Code::Unauthenticated => "Market read refused.",
-        Code::NotFound => "Requested market data unavailable.",
+        Code::PermissionDenied | Code::Unauthenticated => return Box::new(Refused),
+        Code::NotFound | Code::Unavailable => return Box::new(Unavailable),
         Code::ResourceExhausted => "Market read too large.",
         Code::Cancelled | Code::DeadlineExceeded => "Market read interrupted.",
         _ => "Market read failed.",
@@ -118,6 +151,7 @@ impl Paging {
 // One channel and one immutable selection per logical read. Only the opaque
 // continuation changes. No retry or auto-selection on an expired snapshot.
 async fn collect<Q, R: Message>(
+    expected: Option<&str>,
     first: Option<MarketPageRequest>,
     build: impl Fn(MarketPageRequest) -> Q,
     mut send: impl AsyncFnMut(
@@ -133,9 +167,12 @@ async fn collect<Q, R: Message>(
     let launch = current["launch"]
         .as_str()
         .filter(|id| valid_id(id))
-        .ok_or(UNAVAILABLE)?;
+        .ok_or(Unsupported)?;
     if current["state"] != "running" {
-        return Err(UNAVAILABLE.into());
+        return Err(Unsupported.into());
+    }
+    if expected.is_some_and(|id| id != launch) {
+        return Err(STALE.into());
     }
     let channel = connect(&dir).await?;
     let (_, health) = observe(&dir, channel.clone()).await?;
@@ -167,45 +204,71 @@ async fn collect<Q, R: Message>(
 
 /// List authorized version ranges without choosing a default dataset.
 pub async fn list_datasets(request: ListDatasetsRequest) -> Result<Vec<DatasetPage>> {
-    collect(
-        request.page,
-        |page| ListDatasetsRequest { page: Some(page) },
-        async |c, r| c.list_datasets(r).await,
-        |p| p.page.as_ref(),
-        validate::catalog,
-    )
-    .await
+    Reader(None).list_datasets(request).await
 }
 
 /// Fetch a separate, price-free inspection. Never merge it into replay.
 pub async fn inspect_quality(request: InspectQualityRequest) -> Result<Vec<QualityPage>> {
-    validate::selection(&request.key, &request.range, &request.policy_revision)?;
-    collect(
-        request.page.clone(),
-        |page| InspectQualityRequest {
-            page: Some(page),
-            ..request.clone()
-        },
-        async |c, r| c.inspect_quality(r).await,
-        |p| p.page.as_ref(),
-        |p, prior| validate::quality(&request, p, prior),
-    )
-    .await
+    Reader(None).inspect_quality(request).await
 }
 
 /// Read one ordered set of clocks. A retry uses the identical initial request.
 pub async fn read_bars(request: ReadBarsRequest) -> Result<Vec<BarPage>> {
-    let query = request.query.ok_or(INVALID)?;
-    validate::query(&query)?;
-    collect(
-        request.page,
-        |page| ReadBarsRequest {
-            page: Some(page),
-            query: Some(query.clone()),
-        },
-        async |c, r| c.read_bars(r).await,
-        |p| p.page.as_ref(),
-        |p, prior| validate::bars(&query, p, prior),
-    )
-    .await
+    Reader(None).read_bars(request).await
+}
+
+/// Pin a read to the launch already observed by the desktop. No startup or polling.
+pub struct Reader<'a>(Option<&'a str>);
+
+impl<'a> Reader<'a> {
+    pub fn observed(launch: &'a str) -> Self {
+        Self(Some(launch))
+    }
+    pub async fn list_datasets(&self, request: ListDatasetsRequest) -> Result<Vec<DatasetPage>> {
+        collect(
+            self.0,
+            request.page,
+            |page| ListDatasetsRequest { page: Some(page) },
+            async |c, r| c.list_datasets(r).await,
+            |p| p.page.as_ref(),
+            validate::catalog,
+        )
+        .await
+    }
+
+    pub async fn inspect_quality(
+        &self,
+        request: InspectQualityRequest,
+    ) -> Result<Vec<QualityPage>> {
+        validate::selection(&request.key, &request.range, &request.policy_revision)?;
+        collect(
+            self.0,
+            request.page.clone(),
+            |page| InspectQualityRequest {
+                page: Some(page),
+                ..request.clone()
+            },
+            async |c, r| c.inspect_quality(r).await,
+            |p| p.page.as_ref(),
+            |p, prior| validate::quality(&request, p, prior),
+        )
+        .await
+    }
+
+    pub async fn read_bars(&self, request: ReadBarsRequest) -> Result<Vec<BarPage>> {
+        let query = request.query.ok_or(INVALID)?;
+        validate::query(&query)?;
+        collect(
+            self.0,
+            request.page,
+            |page| ReadBarsRequest {
+                page: Some(page),
+                query: Some(query.clone()),
+            },
+            async |c, r| c.read_bars(r).await,
+            |p| p.page.as_ref(),
+            |p, prior| validate::bars(&query, p, prior),
+        )
+        .await
+    }
 }
