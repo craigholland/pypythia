@@ -113,7 +113,10 @@ def _slices(meta: dict, span: Period) -> Iterator[MonthSlice]:
         if start >= span.end_us or end <= span.start_us:
             continue
         disposition = month["disposition"]
-        gap = month.get("quality", {}).get("exclusion")
+        quality = month.get("quality", {})
+        if not isinstance(quality, dict):
+            raise ReadDenied
+        gap = quality.get("exclusion")
         if gap is None:
             yield MonthSlice(Period(max(start, span.start_us), min(end, span.end_us)), disposition)
             continue

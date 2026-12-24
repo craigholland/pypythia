@@ -131,6 +131,7 @@ def _coverage(
     duplicates: set[int],
     order: SideOrder | SideSwitch,
     switch_offset: int,
+    exclusion: RangeCheck | None,
 ) -> tuple[Coverage, frozenset[int]]:
     """Walk a separate chronological index so even nonadjacent ties count once."""
     index.sort()
@@ -175,7 +176,13 @@ def _coverage(
             week = calendar.interval(instant, Timeframe.WEEK)
         if week is None:
             outside += end - start
-        if start and (gap := observation_gap(previous, instant, calendar)):
+        if exclusion and previous < exclusion.start <= instant:
+            # Report the approved interval once. Test each unobserved flank
+            # independently, including any scheduled closure on that side.
+            if gap := observation_gap(previous, exclusion.start, calendar):
+                gaps.append(gap)
+            previous = exclusion.end
+        if previous < instant and (gap := observation_gap(previous, instant, calendar)):
             gaps.append(gap)
         previous = instant
         start = end
@@ -319,7 +326,7 @@ def _validate(
         return Quarantine("ambiguous-order", source)
     decoded.update(order.value.encode("ascii"))
     coverage, duplicate_offsets = _coverage(
-        data, index, origin, calendar, replacements, duplicates, order, switch_offset
+        data, index, origin, calendar, replacements, duplicates, order, switch_offset, exclusion
     )
     quality = Quality(
         instrument=instrument,

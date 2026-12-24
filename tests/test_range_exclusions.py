@@ -20,11 +20,12 @@ from backend import market_archive
 from backend.adapters import runtime
 from backend.adapters.market_store import _slices
 from backend.adapters.rpc import channel, metadata
-from backend.domain.errors import InvalidReview
+from backend.domain.errors import InvalidReview, ReadDenied
 from backend.domain.exposure import Period
 from backend.domain.market_access import ReadPolicy
 from backend.domain.market_quotes import Finding, Quarantine
 from backend.domain.market_replay import MonthSlice
+from backend.domain.market_time import micros
 from backend.exposure import maintain
 from backend.market_data.corrections import load_ledger, load_sides
 from backend.market_data.exclusions import load_ranges
@@ -114,6 +115,73 @@ def test_counts_positions_precision_and_price_free_cli(tmp_path, capsys):
     assert all(s not in report.out for s in ("synthetic-private-owner", "9.3456", str(tmp_path)))
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "left", "right"),
+    [
+        ("232600", "234100", False, False),
+        ("232600", "234600", False, False),
+        ("232559", "234100", True, False),
+        ("233059", "234601", False, True),
+        ("232000", "235000", True, True),
+    ],
+)
+def test_approved_minutes_never_inflate_unexplained_gaps(
+    tmp_path, capsys, before, after, left, right
+):
+    text = TEXT.replace("235051", before).replace("235310", after)
+    item = fixture(
+        tmp_path, text.replace("235100000", "233100000").replace("235200000", "234000000")
+    )
+    write_review(tmp_path)
+    write(
+        tmp_path,
+        review(item) | dict(first_stamp="20240131 233100000", last_stamp="20240131 234000000"),
+    )
+    q = decode(item, tmp_path).quality
+    gap = q.exclusion
+    expected = []
+    if left:
+        expected.append((micros(q.coverage.first_utc), gap.start_us))
+    if right:
+        expected.append((gap.end_us, micros(q.coverage.last_utc)))
+    assert [(micros(g.before), micros(g.after)) for g in q.coverage.gaps] == expected
+    bounds = PLAN.periods[0]
+    assert (
+        inspect_month.main(
+            [
+                str(item.path),
+                "--patch-dir",
+                str(tmp_path),
+                "--development-us",
+                str(bounds.start_us),
+                str(bounds.end_us),
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["exclusion"] == asdict(gap)
+    assert [g["unexplained"] for g in report["coverage"]["gaps"]] == [True] * len(expected)
+
+
+def test_coverage_after_an_exclusion_still_subtracts_weekends(tmp_path):
+    text = TEXT.replace("31 235051", "26 164959").replace("31 235310", "28 170200")
+    item = fixture(
+        tmp_path, text.replace("31 235100", "26 165000").replace("31 235200", "26 165900")
+    )
+    write_review(tmp_path)
+    write(
+        tmp_path,
+        review(item) | dict(first_stamp="20240126 165000000", last_stamp="20240126 165900000"),
+    )
+    q = decode(item, tmp_path).quality
+    (weekend,) = q.coverage.gaps
+    assert micros(weekend.before) == q.exclusion.end_us
+    assert weekend.closed.total_seconds() == 48 * 3600
+    assert weekend.open_elapsed.total_seconds() == 120
+    assert not weekend.unexplained
+
+
 def test_serial_parallel_counts_bars_and_scoped_inspection(tmp_path):
     folder = tmp_path / "histdata" / "EURUSD"
     folder.mkdir(parents=True)
@@ -154,6 +222,9 @@ def test_serial_parallel_counts_bars_and_scoped_inspection(tmp_path):
     tick = rows(tmp_path / "corrected", corrected, "development", "ticks")[2]
     assert tick["bid"] == 19234 and tick["source_row"] == 6
     assert hashlib.sha256(item.path.read_bytes()).hexdigest() == item.sha256
+    meta["months"][0]["quality"] = None
+    with pytest.raises(ReadDenied):
+        tuple(_slices(meta, Period(LEFT, RIGHT)))
 
 
 @pytest.mark.parametrize("status", ["rejected", "provisional", "unresolved"])

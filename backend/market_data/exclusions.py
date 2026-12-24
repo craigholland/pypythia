@@ -117,6 +117,8 @@ class RangeCheck:
             raise InvalidReview
         record = dict(zip(_COLUMNS, review.fields, strict=True))
         digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+        self.start = start
+        self.end = end
         self.gap = RangeExclusion(
             review.rows,
             review.first,

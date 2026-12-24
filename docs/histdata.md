@@ -81,7 +81,10 @@ quotes normally, including their common column order.
 Report the excluded **labels** as a half-open UTC interval from the first
 minute through the end of the last minute. This convention supplies a
 coverage interval only. Never estimate seconds or release quotes from
-that interval. Retain the immutable ZIP and separate supporting evidence.
+that interval. The monthly report records this interval once in
+`quality.exclusion`. Apply the ordinary gap threshold separately before
+and after it. A coverage boundary does not imply an observed quote.
+Retain the immutable ZIP and separate supporting evidence.
 For whole-file synthetic inspection use both `--patch-dir` and
 `--development-us`. Python callers pass `ranges=load_ranges(directory)`
 from `backend.market_data.exclusions` alongside the other reviews and clock.
@@ -233,4 +236,5 @@ Original ZIP and CSV hashes still cover the unchanged bytes.
   populate replay, predict the end of a gap or scale a chart.
 
 The [publisher](market-publication.md) consumes validated months in source
-order. Keep every source row, including exact duplicates.
+order. Preserve every original row. Only explicitly approved exclusions
+may leave positions unused in the research stream.

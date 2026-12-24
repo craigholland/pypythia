@@ -92,7 +92,7 @@ class Quarantine:
 
 @dataclass(frozen=True)
 class Gap:
-    """Consecutive distinct observations separated by more than five minutes."""
+    """More than five minutes between observations or reviewed coverage boundaries."""
 
     before: datetime
     after: datetime
