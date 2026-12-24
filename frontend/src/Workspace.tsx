@@ -11,6 +11,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { version } from "../package.json";
 import { Icon } from "./Icon";
 import { Research } from "./Research";
+import { useCatalog } from "./marketReads";
 import { InboxPanel, type NotificationProps } from "./InboxPanel";
 import { warnings } from "./notifications";
 import {
@@ -238,6 +239,7 @@ export function Workspace({
 }) {
   const { state, commit, navigate: remember } = profile;
   const displays = useDisplays(primary);
+  const catalog = useCatalog(snapshot, state?.view.section);
   const [busy, setBusy] = useState(false);
   const [panel, open] = useState<DialogName | null>(null);
   const [focused, focus] = useState(false);
@@ -341,6 +343,7 @@ export function Workspace({
             hidden={name !== active}
           >
             <Research
+              catalog={catalog}
               section={name}
               timeframe={state.view.timeframe}
               select={(timeframe) => remember({ ...state.view, timeframe })}
