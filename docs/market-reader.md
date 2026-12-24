@@ -66,6 +66,23 @@ batch decoding check cancellation as they progress.
   oversized requests. Read batches contain at most 2,048 rows. These are
   initial synthetic workload limits, pending real archive profiling.
 
+## Dense development histories
+
+The reader verifies the same permitted files and applies the inclusive
+time and sequence cutoff before reducing each bounded Arrow batch. In
+each five-minute bucket it keeps the first and last eligible source rows,
+every bid, ask and simultaneous spread extremum, and the exact count.
+It also splits at the requested edges. This preserves partial-bucket gap
+evidence and ensures that a future quote cannot affect the current view.
+The six session clocks share the five-minute grid for modern New York
+offsets. Pre-epoch timestamps use individual points.
+
+Only developing bars and elapsed gap checks use this projection. Inspection
+and single-step selection use the original rows. A step starts at the
+cursor timestamp so later observations in that same second remain eligible.
+No intermediate result survives the request outside the bounded snapshot
+cache. See [projection equivalence tests](../tests/test_market_projection.py).
+
 ## Verification
 
 Run the [locked local checks](../README.md#local-build-and-verification)

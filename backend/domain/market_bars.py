@@ -72,8 +72,10 @@ class BarAccumulator:
     prices: dict[str, int]
     count: int = 0
 
-    def observe(self, position: ReplayCursor, bid: int, ask: int) -> None:
-        """Update the three sets of OHLC values from one simultaneous pair."""
+    def observe(self, position: ReplayCursor, bid: int, ask: int, count: int = 1) -> None:
+        """Update extrema from an actual pair, accounting for any interior observations."""
+        if count < 1:
+            raise ValueError("Expected a positive observation count")
         for name, value in (("bid", bid), ("ask", ask), ("spread", ask - bid)):
             if position <= self.first:
                 self.prices[name + "_open"] = value
@@ -83,7 +85,7 @@ class BarAccumulator:
             self.prices[name + "_low"] = min(value, self.prices.get(name + "_low", value))
         self.first = min(self.first, position)
         self.last = max(self.last, position)
-        self.count += 1
+        self.count += count
 
 
 class CompletedBars:
