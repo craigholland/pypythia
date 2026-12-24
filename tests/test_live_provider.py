@@ -78,7 +78,8 @@ def test_round_trip(tmp_path, monkeypatch):
         cli("stop")
         # Model the previous development schema in this disposable database.
         with administrator() as db:
-            db.execute("DELETE FROM schema_history WHERE version=2")
+            db.execute("DROP TABLE exposure_events, exposure_checkpoints")
+            db.execute("DELETE FROM schema_history WHERE version >= 2")
             db.execute("ALTER TABLE diagnostics RENAME COLUMN input_ref TO old_ref")
         manage("upgrade")
         manage("upgrade")
@@ -207,7 +208,8 @@ def test_retired_receipts_and_legacy_upgrade(tmp_path, monkeypatch):
             cli("stop")
         # Recreate the released layout and prove upgrade never guesses a provider owner.
         with administrator() as db:
-            db.execute("DELETE FROM schema_history WHERE version=2")
+            db.execute("DROP TABLE exposure_events, exposure_checkpoints")
+            db.execute("DELETE FROM schema_history WHERE version >= 2")
             db.execute("ALTER TABLE diagnostics DROP COLUMN caller_scope, DROP COLUMN provider_id")
         manage("upgrade")
         manage("upgrade")

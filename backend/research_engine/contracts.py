@@ -5,7 +5,32 @@ from typing import Protocol
 
 from backend.domain.capacity import Capacity, WorkerType
 from backend.domain.diagnostic import Diagnostic, Grant, Receipt, Stored
+from backend.domain.exposure import AccessEvent, AccessHistory
 from backend.domain.history import Cursor, EventPage, FeedStatus
+
+
+class ExposureStore(Protocol):
+    """Local append-only evidence. Failures raise ExposureFailure, never an access grant."""
+
+    def append(self, event: AccessEvent) -> None:
+        """Commit once or confirm an identical existing event."""
+        ...
+
+    def snapshot(self) -> AccessHistory:
+        """Read consistent events and the last verified independent checkpoint."""
+        ...
+
+    def accept(self, history: AccessHistory) -> None:
+        """Merge all missing events and checkpoint atomically, rejecting identity conflicts."""
+        ...
+
+
+class ExposureMirror(Protocol):
+    """Independent, durable evidence outside replaceable backup sets."""
+
+    def merge(self, local: AccessHistory) -> AccessHistory:
+        """Verify the prefix and commit the union, or raise ExposureFailure."""
+        ...
 
 
 class EventHistory(Protocol):

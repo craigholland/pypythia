@@ -25,5 +25,13 @@ class HistoryUnavailable(RuntimeError):
     """The operational journal cannot currently supply a trustworthy page."""
 
 
+class ExposureFailure(RuntimeError):
+    """Permanent evidence is unavailable, inconsistent or not confirmed durable."""
+
+
+class ExposureConflict(ExposureFailure):
+    """A stable event ID is already bound to a different observation."""
+
+
 class CursorAhead(ValueError):
     """A cursor cannot be ahead of the journal in its own generation."""
