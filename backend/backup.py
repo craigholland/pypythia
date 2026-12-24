@@ -127,6 +127,26 @@ def _load(root: Path, identity: str, target: Storage) -> dict:
     return record
 
 
+def _check_markets(db, target: Storage, record: dict) -> None:
+    """Match every registered version and its manifest to the sealed backup.
+
+    The manifest hash binds each catalog key, instrument and split revision.
+    Checking surviving rows alone would allow a lost version to go unnoticed.
+    """
+    current = market_catalog.inventory(db, target.datasets)
+    registered = {
+        "Datasets/" + path.relative_to(target.datasets).as_posix(): digest
+        for path, digest in current.items()
+    }
+    expected = {
+        key: digest
+        for key, digest in record["files"].items()
+        if key.startswith("Datasets/Markets/")
+    }
+    if registered != expected:
+        raise ValueError("Market catalog changed during recovery")
+
+
 def _import(folder: Path, record: dict, target: Storage) -> None:
     """Verify restored files and request ownership against the exact restored ledger."""
     files.install(folder, record, target)
@@ -134,7 +154,7 @@ def _import(folder: Path, record: dict, target: Storage) -> None:
     with maintenance.administrator() as db, db.transaction() as tx:
         tables.require_disabled(db)
         tables.populate(db, folder / "Tables", record["tables"])
-        market_catalog.inventory(db, target.datasets)
+        _check_markets(db, target, record)
         if (
             snapshot.inventory(target, db) != record["inventory"]
             or files.credentials(target.runtime) != record["credentials"]
@@ -172,7 +192,7 @@ def _enable(target: Storage, staged: dict, record: dict, merged: AccessHistory) 
         with tables.locked() as db:
             tables.require_disabled(db)
             latest = tables.RecoveryStore().snapshot()
-            market_catalog.inventory(db, target.datasets)
+            _check_markets(db, target, record)
             if (
                 snapshot.inventory(target, db) != record["inventory"]
                 or latest.checkpoint != merged.checkpoint

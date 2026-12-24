@@ -237,8 +237,8 @@ def test_changed_source_or_unrecognized_database_is_not_published(media, tmp_pat
         maintain(media)
         original = backup_files.capture
 
-        def changing(storage, folder):
-            files = original(storage, folder)
+        def changing(storage, folder, markets):
+            files = original(storage, folder, markets)
             cfg = runtime.read("settings.json")
             runtime.write("settings.json", cfg | {"workers": cfg["workers"] + 1})
             return files

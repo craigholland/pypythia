@@ -1,6 +1,6 @@
 # Publishing a synthetic market version
 
-The internal `backend.market_data.publication.publish` operation accepts a
+The internal `backend.market_publication.publish` operation accepts a
 `Publication`, a pinned FX calendar and a stream of [validated months](histdata.md).
 Use only synthetic fixtures. Real archive ingestion and the public reader
 have separate acceptance checks. There is no operator import command here.
@@ -14,6 +14,10 @@ per source month in order. Use `Absence` for a surveyed missing month.
 Excluding a confirmed vendor defect also needs its source digest, evidence
 digest and an explicit approval reference from the trusted caller. The
 publisher cannot grant that approval. An unresolved quarantine blocks work.
+The importer retains its original frozen quality report and duplicate
+positions. The handoff verifies both and rechecks the CSV and decoded row
+digests. This detects drift within the trusted process. Independent checks
+against source ZIPs remain necessary before real data acceptance.
 
 The version is the lowercase SHA-256 of the exact canonical `manifest.json`
 bytes. It binds the dataset kind, schema, split, price scale, ordered columns,

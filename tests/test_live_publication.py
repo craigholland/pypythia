@@ -15,12 +15,12 @@ from test_live_storage import DB, manage
 from test_market_publication import CALENDAR, PLAN, sources
 
 from backend import backup
-from backend.adapters import exposure, market_catalog, runtime
+from backend.adapters import exposure, maintenance, market_catalog, runtime
 from backend.adapters.exposure_mirror import Mirror
 from backend.adapters.paths import Storage
 from backend.domain.exposure import AccessEvent, Period, Reason
 from backend.exposure import maintain
-from backend.market_data.publication import publish
+from backend.market_publication import publish
 from backend.research_engine.exposure import Exposure, Recorded
 
 pytestmark = pytest.mark.skipif(os.getenv("PYPYTHIA_LIVE") != "1", reason="disposable PostgreSQL")
@@ -106,6 +106,39 @@ def test_catalog_visibility_and_restore(media, tmp_path, monkeypatch):
         assert runtime.read("active.json") == {"version": diagnostic}
         assert publish(PLAN, CALENDAR, inputs) == first
         assert catalog() == saved
+    finally:
+        cleanup(target, DB)
+
+
+def test_catalog_loss_after_reconciliation_keeps_login_disabled(media, tmp_path, monkeypatch):
+    source = tmp_path / "source" / "Runtime"
+    try:
+        manage("init")
+        maintain(media)
+        version = publish(PLAN, CALENDAR, sources(tmp_path))
+        snapshot = backup.backup()
+    finally:
+        cleanup(source, DB)
+    target = tmp_path / "staged" / "Runtime"
+    select(monkeypatch, target)
+    enable = backup._enable
+
+    def lose_version(*args):
+        with maintenance.administrator() as db:
+            assert (
+                db.execute("DELETE FROM market_versions WHERE version=%s", (version,)).rowcount == 1
+            )
+        enable(*args)
+
+    monkeypatch.setattr(backup, "_enable", lose_version)
+    try:
+        with pytest.raises(ValueError, match="Market catalog changed"):
+            backup.restore(media, snapshot, (Period(101, 120),))
+        assert runtime.read("settings.json")["phase"] == "building"
+        assert not (target.parent / "PostgreSQL" / "Data" / "postmaster.pid").exists()
+        manage("start")
+        with maintenance.administrator() as db:
+            backup.tables.require_disabled(db)
     finally:
         cleanup(target, DB)
 

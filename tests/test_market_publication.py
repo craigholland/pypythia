@@ -17,7 +17,7 @@ from backend.domain.market_bars import Publication, micros, scaled
 from backend.domain.market_quotes import Finding, Quarantine
 from backend.domain.market_time import SourceTime, Timeframe
 from backend.market_data.histdata import Month, read_month
-from backend.market_data.publication import Absence, _build
+from backend.market_publication import Absence, _build
 
 CALENDAR = load_fx_calendar()
 
@@ -174,6 +174,7 @@ def test_deterministic_identity_declared_scale_and_missing_inputs(tmp_path):
     [
         ("month", "202402"),
         ("csv_sha256", "a" * 64),
+        ("source_sha256", "d" * 64),
         ("decoded_sha256", "b" * 64),
         ("rows", 2),
     ],
@@ -182,6 +183,23 @@ def test_changed_source_evidence_is_rejected(tmp_path, field, value):
     month = sources(tmp_path)[0]
     with pytest.raises(ValueError, match="Changed"):
         staged(tmp_path, [replace(month, quality=replace(month.quality, **{field: value}))])
+
+
+def test_coverage_and_duplicate_positions_belong_to_original_snapshot(tmp_path):
+    original = monthly(
+        tmp_path, "202401", "20240121 170000,1.00,1.01,0\n" * 2 + "20240121 175959,1.20,1.21,0\n"
+    )
+    q = original.quality
+    assert q.coverage.gaps and q.coverage.identical_duplicates == 1
+    for i, item in enumerate(
+        (
+            replace(original, quality=replace(q, coverage=replace(q.coverage, gaps=()))),
+            replace(original, _duplicate_offsets=frozenset({0})),
+            replace(original, _csv=original._csv.replace(b"\n", b"\r\n")),
+        )
+    ):
+        with pytest.raises(ValueError, match="Changed source snapshot"):
+            staged(tmp_path, [item], name=f"changed-{i}")
 
 
 def test_explicit_dispositions_and_cross_month_coverage(tmp_path):
