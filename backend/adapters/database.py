@@ -74,11 +74,22 @@ def pgctl(action):
     print(f"pg_ctl {action} completed. See pgctl.log and postgres.log.")
 
 
-def provision(storage: Storage, source: dict | None = None):
+def provision(
+    storage: Storage, source: dict | None = None, *, restored: dict[str, bytes] | None = None
+):
     """Initialize fresh protected roots, bootstrap PostgreSQL and select the first fixture."""
     directory = Path(os.environ["PYPYTHIA_PGBIN"]).resolve(strict=True)
-    storage.initialize(protect)
-    credentials()
+    storage.initialize(protect, allow_empty=restored is not None)
+    if restored is None:
+        credentials()
+    else:
+        if source is None:
+            raise ValueError("Restore requires a disabled target")
+        for name in ("admin.password", "db.password", "token", "tls.pem", "tls.key"):
+            with credential(name).open("xb") as file:
+                file.write(restored[name])
+                file.flush()
+                os.fsync(file.fileno())
     cluster_id = secrets.token_hex(16)
     with socket.socket() as a, socket.socket() as b, socket.socket() as c:
         for sock in [a, b, c]:
