@@ -22,11 +22,14 @@ function rows(value: unknown): unknown[] {
   return value;
 }
 
+const utf8 = new TextEncoder();
+
 function id(value: unknown) {
   check(
     typeof value === "string" &&
       value.trim() &&
-      new TextEncoder().encode(value).length <= 128,
+      !/\p{Surrogate}/u.test(value) &&
+      utf8.encode(value).length <= 128,
   );
   return value;
 }
@@ -148,6 +151,17 @@ function pages<T>(
   });
 }
 
+// Rust orders version IDs by UTF-8 bytes. JavaScript's UTF-16 comparison
+// disagrees for some valid identifiers outside the basic multilingual plane.
+function precedes(a: string, b: string) {
+  const left = utf8.encode(a);
+  const right = utf8.encode(b);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    if (left[i] !== right[i]) return left[i] < right[i];
+  }
+  return left.length < right.length;
+}
+
 export function parseCatalog(input: unknown, replies: unknown) {
   let previous:
     | { instrument: string; version: string; end: bigint; rules: string }
@@ -171,7 +185,7 @@ export function parseCatalog(input: unknown, replies: unknown) {
           check(
             dataset.instrument > previous.instrument ||
               (dataset.instrument === previous.instrument &&
-                (dataset.version > previous.version ||
+                (precedes(previous.version, dataset.version) ||
                   (dataset.version === previous.version &&
                     start >= previous.end &&
                     rules === previous.rules))),

@@ -13,6 +13,24 @@ import {
   errors,
 } from "../../contracts/fixtures/market-reads.json";
 
+test("catalog order matches native UTF-8 order, including supplementary characters", () => {
+  const { request, response } = catalog;
+  const original = response.entries[0];
+  const read = (...ids: string[]) =>
+    parseCatalog(request, [
+      {
+        ...response,
+        entries: ids.map((version) => ({
+          ...original,
+          key: { ...original.key, version },
+        })),
+      },
+    ]);
+  expect(read("x", "x1", "\uE000", "\u{10000}")[0].entries).toHaveLength(4);
+  expect(() => read("\u{10000}", "\uE000")).toThrow();
+  expect(() => read("\uD800")).toThrow();
+});
+
 test("the existing workspace does not require Markets", () => {
   const snapshot = { ...running, receivedAt: 0n };
   expect(supportsMarkets(snapshot)).toBe(false);
