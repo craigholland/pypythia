@@ -9,6 +9,7 @@ from backend.domain.market_time import AVAILABILITY_RULE, FxCalendar, ReplayCurs
 
 IMPORTER = "histdata-month-v1"
 GAP_THRESHOLD = timedelta(minutes=5)
+NONPOSITIVE_SECONDS = "nonpositive-second-labels"
 
 
 class SideOrder(StrEnum):
@@ -153,16 +154,14 @@ class AppliedCorrection:
 
 
 @dataclass(frozen=True)
-class RangeExclusion:
-    """One verified interior source defect with an explicit UTC label interval."""
+class ReviewedRows:
+    """An approved contiguous physical run, independently of its time coverage."""
 
     source_rows: int
     first_row: int
     last_row: int
     first_stamp: str
     last_stamp: str
-    start_us: int
-    end_us: int
     reason: str
     approval: str
     review_sha256: str
@@ -172,6 +171,26 @@ class RangeExclusion:
     def count(self) -> int:
         """Count every excluded physical row, including identical duplicates."""
         return self.last_row - self.first_row + 1
+
+
+@dataclass(frozen=True)
+class RangeExclusion(ReviewedRows):
+    """Preserve the original single-interval representation for minute labels."""
+
+    start_us: int
+    end_us: int
+
+    @property
+    def intervals(self) -> tuple[tuple[int, int], ...]:
+        """Return the half-open interval occupied by the minute block."""
+        return ((self.start_us, self.end_us),)
+
+
+@dataclass(frozen=True)
+class SecondExclusion(ReviewedRows):
+    """Record separate half-open seconds with no enclosing exclusion interval."""
+
+    intervals: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -194,7 +213,7 @@ class Quality:
     importer: str = IMPORTER
     availability: str = AVAILABILITY_RULE
     corrections: tuple[AppliedCorrection, ...] = ()
-    exclusion: RangeExclusion | None = None
+    exclusion: RangeExclusion | SecondExclusion | None = None
 
     @property
     def source_rows(self) -> int:

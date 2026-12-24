@@ -17,6 +17,7 @@ from backend.domain.errors import CancelledRead, MarketLimit, ReadDenied
 from backend.domain.exposure import Period
 from backend.domain.market_access import Development, Permit, Position, ReadControl, ReadPolicy
 from backend.domain.market_bars import PERIOD_IDS
+from backend.domain.market_quotes import NONPOSITIVE_SECONDS
 from backend.domain.market_replay import Candle, Contribution, MarketView, MonthSlice, Offer, Tick
 from backend.domain.market_time import ARCHIVE_RULE, AVAILABILITY_RULE, Timeframe
 
@@ -106,6 +107,33 @@ def _offer(row, approval: ReadPolicy, calendar_id: str) -> tuple[Offer, dict] | 
     return Offer(scope, meta["price_scale"]), meta
 
 
+def _excluded_intervals(gap: dict) -> tuple[tuple[int, int], ...]:
+    """Accept only the verified minute or discrete-second manifest shapes."""
+    if not isinstance(gap, dict) or gap.get("approval") != "approved":
+        raise ReadDenied
+    if gap.get("reason") == "minute-precision-mixed-order" and "intervals" not in gap:
+        return ((gap["start_us"], gap["end_us"]),)
+    spans = gap.get("intervals")
+    if (
+        gap.get("reason") != NONPOSITIVE_SECONDS
+        or "start_us" in gap
+        or "end_us" in gap
+        or not isinstance(spans, (list, tuple))
+        or len(spans) != 2
+    ):
+        raise ReadDenied
+    for pair in spans:
+        if (
+            not isinstance(pair, (list, tuple))
+            or len(pair) != 2
+            or not all(type(v) is int for v in pair)
+            or pair[0] % 1_000_000
+            or pair[1] - pair[0] != 1_000_000
+        ):
+            raise ReadDenied
+    return tuple((a, b) for a, b in spans)
+
+
 def _slices(meta: dict, span: Period) -> Iterator[MonthSlice]:
     """Expose only intersecting coverage ranges, never source rows or approval details."""
     for month in meta["months"]:
@@ -120,18 +148,19 @@ def _slices(meta: dict, span: Period) -> Iterator[MonthSlice]:
         if gap is None:
             yield MonthSlice(Period(max(start, span.start_us), min(end, span.end_us)), disposition)
             continue
-        left, right = gap["start_us"], gap["end_us"]
-        if (
-            disposition != "imported"
-            or not start < left < right < end
-            or gap["approval"] != "approved"
-        ):
+        if disposition != "imported":
             raise ReadDenied
-        for a, b, kind in (
-            (start, left, "imported"),
-            (left, right, "approved-exclusion"),
-            (right, end, "imported"),
-        ):
+        pieces = []
+        cursor = start
+        for left, right in _excluded_intervals(gap):
+            if not start < left < right < end or left < cursor:
+                raise ReadDenied
+            if left > cursor:
+                pieces.append((cursor, left, "imported"))
+            pieces.append((left, right, "approved-exclusion"))
+            cursor = right
+        pieces.append((cursor, end, "imported"))
+        for a, b, kind in pieces:
             if a < span.end_us and b > span.start_us:
                 yield MonthSlice(Period(max(a, span.start_us), min(b, span.end_us)), kind)
 

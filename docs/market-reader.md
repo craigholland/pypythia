@@ -47,10 +47,11 @@ optional reader.
    open time. Never use a future quote to finish a gap.
 5. Inspect quality separately. A partially excluded month can contribute
    multiple ordered slices. Only the intersection with the requested
-   interval is returned. The approved exclusion has zero quote counts.
-   Replay shows its elapsed open time as `APPROVED_EXCLUSION` and keeps
-   scheduled closures and other missing time separate.
-   They may include findings after the chart cursor. Never feed these totals
+   interval is returned. Each approved exclusion has zero quote counts.
+   Replay shows its elapsed open time as `APPROVED_EXCLUSION`. Time
+   between individual excluded seconds stays subject to ordinary open-time
+   and scheduled closure rules. Quality reports may include findings after
+   the chart cursor. Never feed these totals
    into replay, scale or chart labels.
 
 ## Resource bounds

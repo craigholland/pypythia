@@ -224,15 +224,16 @@ def _build(
                 metadata = asdict(q)
                 if q.exclusion:
                     block = q.exclusion
-                    if (
-                        not archive
-                        or not start < block.start_us < block.end_us < end
-                        or plan.classify(block.start_us) != "development"
-                        or plan.classify(block.end_us - 1) != "development"
-                        or q.rows + block.count != block.source_rows
-                    ):
+                    if not archive or q.rows + block.count != block.source_rows:
                         raise ValueError("Invalid approved source interval")
-                    exclusions.append(Period(block.start_us, block.end_us))
+                    for left, right in block.intervals:
+                        if (
+                            not start < left < right < end
+                            or plan.classify(left) != "development"
+                            or plan.classify(right - 1) != "development"
+                        ):
+                            raise ValueError("Invalid approved source interval")
+                        exclusions.append(Period(left, right))
                 else:
                     del metadata["exclusion"]
                 if not q.corrections:

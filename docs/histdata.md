@@ -70,20 +70,27 @@ evidence privately and verify its SHA-256 before import. Supply that digest
 and a printable private reference to the approval. Only `approved` activates
 the record. The other review statuses grant no exclusion.
 
-The one supported reason is `minute-precision-mixed-order`. The block must
-be strictly inside the file, within development, contain both column
-directions and have nondecreasing whole-minute labels. The full CSV must
-still decode. No side switch for this ZIP or row correction inside the
-block may coexist with this decision. Retained raw and corrected times
-must stay on their respective sides of the gap. Validate the remaining
-quotes normally, including their common column order.
+The physical block must be strictly inside the file, within development
+and ordered by nondecreasing label. Every CSV row must still decode.
+No side switch for this ZIP or correction inside the block may coexist
+with this decision. Retained raw and corrected times must stay on their
+respective sides of the block. Validate the remaining quotes normally,
+including their common column order.
 
-Report the excluded **labels** as a half-open UTC interval from the first
-minute through the end of the last minute. This convention supplies a
-coverage interval only. Never estimate seconds or release quotes from
-that interval. The monthly report records this interval once in
-`quality.exclusion`. Apply the ordinary gap threshold separately before
-and after it. A coverage boundary does not imply an observed quote.
+- `minute-precision-mixed-order` requires positive quotes, both column
+  directions and whole-minute labels. Report one half-open UTC interval
+  from the first minute through the end of the last minute.
+- `nonpositive-second-labels` requires two distinct whole-second endpoint
+  labels. Every affected row must match one of them exactly and both price
+  fields must be zero or negative. Repeated rows still need separate
+  physical positions. Report each UTC second as its own half-open interval.
+  A valid price field, a third label, a fractional second or a negative
+  volume blocks this decision. Never substitute a nearby observation.
+
+The monthly report records these intervals once in `quality.exclusion`.
+Apply the ordinary gap threshold separately before, between and after
+them. Time between isolated seconds has no exclusion approval. A coverage
+boundary does not imply an observed quote.
 Retain the immutable ZIP and separate supporting evidence.
 For whole-file synthetic inspection use both `--patch-dir` and
 `--development-us`. Python callers pass `ranges=load_ranges(directory)`

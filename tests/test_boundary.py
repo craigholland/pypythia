@@ -43,7 +43,9 @@ def forbidden(layer, name, module):
         "datetime.timedelta",
         "decimal.Decimal",
         "backend.domain.errors.InvalidReview",
+        "backend.domain.market_quotes.NONPOSITIVE_SECONDS",
         "backend.domain.market_quotes.RangeExclusion",
+        "backend.domain.market_quotes.SecondExclusion",
         "backend.domain.market_time.SourceClock",
         "backend.domain.market_time.micros",
     }:
