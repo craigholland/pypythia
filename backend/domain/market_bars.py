@@ -64,7 +64,7 @@ class Publication:
 
 
 @dataclass
-class _Bar:
+class BarAccumulator:
     """Preserve both extrema and replay order even when the source clock goes backwards."""
 
     first: ReplayCursor
@@ -95,7 +95,7 @@ class CompletedBars:
         self.plan = plan
         self.begin = begin
         self._current: dict[Timeframe, BarInterval] = {}
-        self._bars: dict[tuple[str, Timeframe, int, int], _Bar] = {}
+        self._bars: dict[tuple[str, Timeframe, int, int], BarAccumulator] = {}
 
     def observe(self, quote: Quote, period_id: str, bid: int, ask: int) -> None:
         """Retain outside-session ticks only in the tick stream. Never split a candle."""
@@ -114,7 +114,7 @@ class CompletedBars:
             key = (period_id, clock, start, end)
             bar = self._bars.get(key)
             if bar is None:
-                bar = self._bars[key] = _Bar(quote.position, quote.position, {})
+                bar = self._bars[key] = BarAccumulator(quote.position, quote.position, {})
             bar.observe(quote.position, bid, ask)
 
     def finish(self, through: int, holes: list[Period]):

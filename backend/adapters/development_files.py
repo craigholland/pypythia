@@ -26,7 +26,7 @@ class FileRecord:
 
 
 @contextmanager
-def development_file(datasets: Path, permit: Permit, record: FileRecord):
+def development_file(datasets: Path, permit: Permit, record: FileRecord, *, check=None):
     """Verify the partition and hash before giving the reader a seekable stream.
 
     Only canonical publisher names are accepted. Verify and read from the
@@ -59,7 +59,12 @@ def development_file(datasets: Path, permit: Permit, record: FileRecord):
     except OSError, RuntimeError:
         raise ReadDenied from None
     with stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != record.digest:
+        checksum = hashlib.sha256()
+        while block := stream.read(1024 * 1024):
+            if check is not None:
+                check()
+            checksum.update(block)
+        if checksum.hexdigest() != record.digest:
             raise ReadDenied
         stream.seek(0)
         yield stream

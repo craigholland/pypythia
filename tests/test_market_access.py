@@ -270,9 +270,7 @@ def test_digest_error_is_a_durable_refusal(host, tmp_path, monkeypatch):
         path.name,
         hashlib.sha256(path.read_bytes()).hexdigest(),
     )
-    monkeypatch.setattr(
-        hashlib, "file_digest", Mock(side_effect=OSError("private verification error"))
-    )
+    monkeypatch.setattr(hashlib, "sha256", Mock(side_effect=OSError("private verification error")))
 
     def fetch(permit, index):
         with development_file(tmp_path, permit, record):

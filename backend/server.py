@@ -2,6 +2,7 @@
 
 import os
 import sys
+import time
 import traceback
 from contextlib import closing
 
@@ -16,7 +17,32 @@ from backend.api.host import run
 from backend.exposure import mirroring
 from backend.market_data import fixture
 from backend.research_engine.engine import Engine
+from backend.research_engine.exposure import Exposure
+from backend.research_engine.market_access import MarketAccess
+from backend.research_engine.market_reader import MarketReader
 from backend.workers.host import Host
+
+
+def _markets(storage: Storage, launch: str, history: Exposure) -> MarketReader | None:
+    """Install the optional surface only for an explicitly approved local split."""
+    from backend.adapters import exposure, market_store
+    from backend.adapters.market_calendar import load_fx_calendar
+
+    if market_store.policy() is None:
+        return None
+    calendar = load_fx_calendar()
+    store = market_store.MarketStore(storage.datasets, calendar.identity)
+    access = MarketAccess(
+        "desktop",
+        launch,
+        calendar,
+        market_store.policy,
+        store.resolve,
+        history,
+        lambda: time.time_ns() // 1000,
+        exposure.observed_us,
+    )
+    return MarketReader(access, store.catalog, store.open)
 
 
 def main():
@@ -57,11 +83,23 @@ def serve(current: dict, settings: dict, applied: int, writer: Writer):
     )
     try:
         with (
-            mirroring(settings, storage),
+            mirroring(settings, storage) as evidence,
             monitor(current["launch"], applied, bool(host.gpu_types)) as resources,
         ):
             history = Reader(writer.journal, writer.incomplete.is_set)
-            run(Engine(version, ledger, host), host, settings, resources=resources, history=history)
+            markets = (
+                _markets(storage, current["launch"], evidence)
+                if "market_policy" in settings
+                else None
+            )
+            run(
+                Engine(version, ledger, host),
+                host,
+                settings,
+                resources=resources,
+                history=history,
+                markets=markets,
+            )
     finally:
         host.close()
 

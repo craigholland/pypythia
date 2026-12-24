@@ -102,7 +102,7 @@ class Selection:
             ):
                 raise ValueError("Invalid market position")
 
-    def contributions(self, calendar: FxCalendar) -> Period:
+    def intervals(self, calendar: FxCalendar) -> Period:
         """Bound every intersecting full bar, including unfinished bars and weekly edges.
 
         Interior bars cannot extend beyond the hull. A closed-market endpoint
@@ -118,6 +118,12 @@ class Selection:
                     if interval:
                         start = min(start, (interval.start - _EPOCH) // _US)
                         end = max(end, (interval.end - _EPOCH) // _US)
+        return Period(start, end)
+
+    def contributions(self, calendar: FxCalendar) -> Period:
+        """Check the cursor as well as the full intervals that a reader may need."""
+        span = self.intervals(calendar)
+        start, end = span.start_us, span.end_us
         if self.cursor is not None:
             at = self.cursor[0]
             start = min(start, at)
