@@ -16,7 +16,7 @@ The policy and catalog callbacks must be local, price-free and independent
 of both evidence writers. The projection must identify the exact version,
 instrument, development period, revision, calendar and availability rule.
 
-Use `guarded_page` for both bar and inspection RPCs. It checks credentials
+Use the common market RPC boundary for both bar and inspection. It checks credentials
 and launch before parsing the request. Never resolve a version, consult a
 continuation, inspect a cache, search for a quote or open a file first.
 
@@ -58,8 +58,7 @@ durable refusal deduplication. Unit tests cover physical separation,
 cold and cached reads, continuation conflicts, independent windows and
 a stalled or failed evidence writer.
 
-The shipped application still leaves the optional market service unavailable.
-Wire this guard into the bounded reader and catalog before advertising
-`market_snapshot_v1`. Repeat through the actual desktop and CLI when their
+The [bounded reader and catalog](market-reader.md) use this guard whenever
+the backend advertises `market_snapshot_v1`. Repeat through the actual desktop and CLI when their
 Markets commands are connected. Those end-to-end checks remain prerequisites
 for importing any real archive.

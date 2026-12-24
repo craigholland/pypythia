@@ -75,7 +75,7 @@ def event(name, /, **data):
         print(json.dumps(record), file=f, flush=True)
 
 
-def connection():
+def connection(*, on_connect=None):
     """Open a local autocommit connection as the application role with bounded connect time."""
     import psycopg
 
@@ -93,6 +93,8 @@ def connection():
         autocommit=True,
     )
     try:
+        if on_connect is not None:
+            on_connect(db)
         schema.version(db, current=True)
         return db
     except BaseException:

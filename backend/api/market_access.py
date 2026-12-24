@@ -5,7 +5,7 @@ import grpc
 from backend.adapters.rpc import authenticate, require_metadata
 from backend.domain.errors import CancelledRead, MarketLimit, NoNextQuote, StaleRead, UnknownDataset
 from backend.domain.exposure import Period
-from backend.domain.market_access import Selection, identifier
+from backend.domain.market_access import ReadControl, Selection, identifier
 from backend.domain.market_replay import Gap
 from backend.domain.market_time import Timeframe
 from backend.research_engine.market_access import MarketAccess
@@ -168,11 +168,7 @@ class Markets(api.MarketDataServicer):
 
     def _serve(self, request, context):
         """Cooperate with gRPC cancellation and reject oversized messages without a body."""
-
-        def check():
-            """Stop work only for the RPC being abandoned."""
-            if not context.is_active():
-                raise CancelledRead
+        check = ReadControl(context.is_active, context.add_callback)
 
         def execute(selection):
             """Project only the authorized result for this method and page."""

@@ -2,6 +2,8 @@
 
 import os
 from dataclasses import asdict, replace
+from threading import Event
+from unittest.mock import Mock
 from uuid import uuid4
 
 import grpc
@@ -12,11 +14,17 @@ from test_live_storage import DB, manage
 from test_live_workers import configure
 from test_market_publication import CALENDAR, PLAN, at, sources
 
-from backend.adapters import exposure, runtime
-from backend.adapters.rpc import channel, metadata
-from backend.domain.market_access import ReadPolicy
+from backend.adapters import exposure, maintenance, runtime
+from backend.adapters.rpc import channel, metadata, serve
+from backend.api.market_access import Markets
+from backend.domain.errors import CancelledRead
+from backend.domain.market_access import Development, ReadPolicy
+from backend.domain.market_replay import MarketView
+from backend.domain.market_time import AVAILABILITY_RULE
 from backend.exposure import maintain
 from backend.market_publication import publish
+from backend.research_engine.market_access import MarketAccess
+from backend.research_engine.market_reader import MarketReader
 from pythia_api.v1 import market_pb2 as pb
 from pythia_api.v1 import market_pb2_grpc as api
 from pythia_api.v1 import platform_pb2 as host
@@ -39,6 +47,43 @@ def bars(version, name, seq=4):
             cursor=pb.MarketCursor(available_utc_us=RIGHT, source_sequence=seq),
         ),
     )
+
+
+def cancel_blocked_reads(reader, platform, version, headers):
+    def waiting(db, table):
+        return db.execute(
+            "SELECT count(*) FROM pg_locks WHERE relation=%s::regclass "
+            "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
+            "AND NOT granted",
+            (table,),
+        ).fetchone()[0]
+
+    with maintenance.administrator() as db, db.transaction():
+        db.execute("LOCK TABLE market_versions IN ACCESS EXCLUSIVE MODE")
+        work = [
+            reader.ReadBars.future(bars(version, f"blocked{i}"), metadata=headers, timeout=5)
+            for i in range(3)
+        ]
+        wait_until(lambda: waiting(db, "market_versions") == 3, seconds=2)
+        for _ in range(4):
+            assert platform.GetHealth(host.Empty(), metadata=headers, timeout=1).database_ready
+        assert all(w.cancel() for w in work)
+        wait_until(lambda: waiting(db, "market_versions") == 0, seconds=1)
+    for table in ("schema_history", "market_versions"):
+        with maintenance.administrator() as db, db.transaction():
+            if table == "schema_history":
+                db.execute("LOCK TABLE schema_history IN ACCESS EXCLUSIVE MODE")
+            else:
+                db.execute("LOCK TABLE market_versions IN ACCESS EXCLUSIVE MODE")
+            deadline = reader.ReadBars.future(
+                bars(version, "expires-" + table), metadata=headers, timeout=0.6
+            )
+            wait_until(lambda table=table: waiting(db, table) == 1, seconds=0.5)
+            with pytest.raises(grpc.RpcError) as error:
+                deadline.result(timeout=2)
+            assert error.value.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+            wait_until(lambda table=table: waiting(db, table) == 0, seconds=0.6)
+    assert not exposure.snapshot().events
 
 
 def test_busy_worker_two_versions_and_disconnected_mirror(tmp_path, media, monkeypatch):
@@ -77,6 +122,7 @@ def test_busy_worker_two_versions_and_disconnected_mirror(tmp_path, media, monke
             assert unauth.value.code() == grpc.StatusCode.UNAUTHENTICATED
             first = call(reader.ListDatasets, listing)
             assert first.entries[0].key.version == min(a, b) and first.page.next
+            cancel_blocked_reads(reader, platform, a, headers)
             req = host.Submission(submission_id=str(uuid4()), dataset=diagnostic, executor="quartz")
             pause = proof.with_suffix(".pause")
             trace = proof.with_suffix(".dispatch")
@@ -153,3 +199,75 @@ def test_busy_worker_two_versions_and_disconnected_mirror(tmp_path, media, monke
             denied(reader.ReadBars, right, grpc.StatusCode.FAILED_PRECONDITION)
     finally:
         cleanup(home, DB)
+
+
+def test_rpc_cancel_releases_only_its_slot(media, tmp_path):
+    launch = "b" * 32
+    policy = ReadPolicy(PLAN.revision, *PLAN.periods)
+    dev = Development(
+        "fixture",
+        PLAN.instrument,
+        policy.revision,
+        policy.development,
+        CALENDAR.identity,
+        AVAILABILITY_RULE,
+        "development",
+        "development",
+    )
+    gate = MarketAccess(
+        "desktop",
+        launch,
+        CALENDAR,
+        lambda: policy,
+        lambda *_: dev,
+        Mock(),
+        lambda: 1,
+        lambda _: None,
+    )
+    release = Event()
+    started = [Event() for _ in range(3)]
+    cancelled = Event()
+
+    def block(permit, check):
+        name = permit.selection.request_id
+        if name.startswith("seek"):
+            started[int(name[-1])].set()
+            try:
+                for _ in range(1000):
+                    if release.wait(0.01):
+                        break
+                    check()
+            except CancelledRead:
+                cancelled.set()
+                raise
+        return MarketView(4, (), lambda *_: (), lambda *_: ())
+
+    reader = MarketReader(gate, Mock(), block)
+    try:
+        manage("init")
+        port = runtime.read("settings.json")["port"]
+        server = serve(Markets(reader), api.add_MarketDataServicer_to_server, port)
+        try:
+            with channel(port) as conn:
+                read = api.MarketDataStub(conn).ReadBars
+                auth = metadata() + (("x-pythia-launch", launch),)
+                work = [
+                    read.future(bars("fixture", f"seek{i}"), metadata=auth, timeout=6)
+                    for i in range(3)
+                ]
+                assert all(flag.wait(3) for flag in started)
+                with pytest.raises(grpc.RpcError) as busy:
+                    read(bars("fixture", "extra"), metadata=auth, timeout=1)
+                assert busy.value.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+                assert work[0].cancel() and cancelled.wait(2)
+                assert not reader._cache
+                assert not any(w.done() for w in work[1:])
+                replacement = read(bars("fixture", "replacement"), metadata=auth, timeout=1)
+                assert all(s.coverage == pb.BarSeries.EMPTY for s in replacement.series)
+                release.set()
+                assert all(w.result(timeout=2).series == replacement.series for w in work[1:])
+        finally:
+            release.set()
+            server.stop(1).wait()
+    finally:
+        cleanup(tmp_path / "source" / "Runtime", DB)

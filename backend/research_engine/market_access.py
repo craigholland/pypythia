@@ -79,7 +79,7 @@ class MarketAccess:
         launch: str,
         calendar: FxCalendar,
         policy: Callable[[], ReadPolicy | None],
-        resolve: Callable[[str, str], Development | None],
+        resolve: Callable[[str, str, Callable[[], None] | None], Development | None],
         evidence: Exposure,
         now_us: Callable[[], int],
         observed_us: Callable[[UUID], int | None],
@@ -171,7 +171,9 @@ class MarketAccess:
                 raise ReadDenied from None
         raise ReadDenied
 
-    def _permit(self, query: Selection, continuation: bytes) -> Permit:
+    def _permit(
+        self, query: Selection, continuation: bytes, check: Callable[[], None] | None
+    ) -> Permit:
         """Check the shared split before disclosing version existence or retry state."""
         try:
             span = query.contributions(self.calendar)
@@ -199,9 +201,18 @@ class MarketAccess:
             elif prior.permit.selection != query or continuation not in prior.tokens:
                 raise StaleRead
         try:
-            dataset = self.resolve(query.version, query.instrument)
+            dataset = self.resolve(query.version, query.instrument, check)
+            # The catalog round trip may have blocked while approval was withdrawn.
+            after = self.policy()
         except OSError, ValueError, ExposureFailure:
             self._deny(query, span, Reason.UNKNOWN, current.revision)
+        if after is None:
+            self._deny(query, span, Reason.UNKNOWN, current.revision)
+        if after != current:
+            reason = after.refusal(span)
+            if reason is not None:
+                self._deny(query, span, reason, after.revision)
+            raise StaleRead
         if dataset is None:
             raise UnknownDataset
         if dataset != Development(
@@ -238,7 +249,7 @@ class MarketAccess:
                 # A valid wire date need not fit the server calendar. Fail closed
                 # on every unresolved support range, including adapter faults.
                 self._deny(query, query.period, Reason.UNKNOWN, query.revision)
-        permit = self._permit(query, continuation)
+        permit = self._permit(query, continuation, check)
         if check:
             check()
         with self._guard:
@@ -262,7 +273,7 @@ class MarketAccess:
             self._deny(query, permit.contributing, Reason.UNKNOWN, permit.dataset.revision)
         if check:
             check()
-        if self._permit(query, continuation) != permit:
+        if self._permit(query, continuation, check) != permit:
             raise StaleRead
         if check:
             check()

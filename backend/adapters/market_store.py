@@ -11,9 +11,9 @@ import pyarrow.parquet as pq
 from backend.adapters import runtime
 from backend.adapters.development_files import FileRecord, development_file
 from backend.adapters.market_parquet import SCHEMAS
-from backend.domain.errors import MarketLimit, ReadDenied
+from backend.domain.errors import CancelledRead, MarketLimit, ReadDenied
 from backend.domain.exposure import Period
-from backend.domain.market_access import Development, Permit, Position, ReadPolicy
+from backend.domain.market_access import Development, Permit, Position, ReadControl, ReadPolicy
 from backend.domain.market_bars import PERIOD_IDS
 from backend.domain.market_replay import Candle, MarketView, MonthSlice, Offer, Tick
 from backend.domain.market_time import AVAILABILITY_RULE, Timeframe
@@ -22,6 +22,31 @@ from backend.domain.market_time import AVAILABILITY_RULE, Timeframe
 _SELECT = """SELECT version,instrument,revision,
     CASE WHEN octet_length(manifest)<=8388608 THEN manifest END
     FROM market_versions """
+
+
+def _connection(check: Callable[[], None] | None):
+    """Attach cancellation to this one short-lived read connection before its first lookup."""
+
+    def bind(db):
+        """Do not share the handle with any other operation or with durable evidence."""
+
+        def interrupt():
+            """A normal completion finds an already closed connection."""
+            if not db.closed:
+                try:
+                    db.cancel()
+                except psycopg.Error:
+                    # A close may race cancellation. The server also bounds lock waits.
+                    pass
+
+        if isinstance(check, ReadControl) and not check.on_finish(interrupt):
+            raise CancelledRead
+        if check:
+            check()
+        db.execute("SET statement_timeout='3s'")
+        db.execute("SET lock_timeout='1500ms'")
+
+    return runtime.connection(on_connect=bind)
 
 
 def policy() -> ReadPolicy | None:
@@ -87,8 +112,7 @@ class MarketStore:
     def catalog(self, approval: ReadPolicy, check: Callable[[], None]) -> tuple[Offer, ...]:
         """Materialize a bounded price-free list from one database snapshot."""
         items = []
-        with runtime.connection() as db, db.transaction(), db.cursor(name="catalog") as rows:
-            db.execute("SET LOCAL statement_timeout='3s'")
+        with _connection(check) as db, db.transaction(), db.cursor(name="catalog") as rows:
             rows.itersize = 1
             rows.execute(
                 _SELECT + "WHERE revision=%s ORDER BY instrument,version LIMIT 1025",
@@ -103,14 +127,15 @@ class MarketStore:
                     items.append(matched[0])
         return tuple(items)
 
-    def _get(self, version: str, instrument: str) -> tuple[Offer, dict] | None:
+    def _get(
+        self, version: str, instrument: str, check: Callable[[], None] | None
+    ) -> tuple[Offer, dict] | None:
         """Consult the requested version only. Never resolve the active diagnostic alias."""
         approval = policy()
         if approval is None:
             raise ValueError("Approval unavailable")
         try:
-            with runtime.connection() as db:
-                db.execute("SET statement_timeout='3s'")
+            with _connection(check) as db:
                 row = db.execute(
                     _SELECT + "WHERE version=%s AND instrument=%s", (version, instrument)
                 ).fetchone()
@@ -121,18 +146,22 @@ class MarketStore:
                 raise ValueError("Ineligible market metadata")
             return matched
         except (psycopg.Error, KeyError, TypeError) as error:
+            if check:
+                check()
             raise ValueError("Catalog unavailable") from error
 
-    def resolve(self, version: str, instrument: str) -> Development | None:
+    def resolve(
+        self, version: str, instrument: str, check: Callable[[], None] | None = None
+    ) -> Development | None:
         """Supply the gate with price-free information and no file handles."""
-        result = self._get(version, instrument)
+        result = self._get(version, instrument, check)
         return result[0].scope if result else None
 
     def open(self, permit: Permit, check: Callable[[], None]) -> MarketView:
         """Discard all restricted records and whole-month quality before passing the view."""
         try:
             scope = permit.dataset
-            current = self._get(scope.version, scope.instrument)
+            current = self._get(scope.version, scope.instrument, check)
             if not current or current[0].scope != scope:
                 raise ReadDenied
             offer, meta = current
@@ -173,6 +202,30 @@ class _Partitions:
         """Bind an immutable development-only file list for the duration of one read."""
         self.root, self.permit, self.records, self.check = root, permit, records, check
 
+    def _groups(self, reader, span: Period, cursor: Position | None) -> list[int]:
+        """Skip only verified tick groups whose extremes prove they cannot contribute.
+
+        Source timestamps may reverse. Scan all group bounds independently,
+        retaining ties and groups without statistics for exact row filtering.
+        """
+        result = []
+        for i in range(reader.num_row_groups):
+            self.check()
+            stats = reader.metadata.row_group(i).column(0).statistics
+            if (
+                stats
+                and stats.has_min_max
+                and (
+                    stats.max < span.start_us
+                    or stats.min >= span.end_us
+                    or cursor is not None
+                    and stats.min > cursor[0]
+                )
+            ):
+                continue
+            result.append(i)
+        return result
+
     def _rows(self, kind: str, span: Period, cursor: Position | None) -> Iterator[dict]:
         """Check cancellation during hashing and decoding. Skip files wholly in the future."""
         try:
@@ -191,7 +244,21 @@ class _Partitions:
                 ):
                     if reader.schema_arrow != SCHEMAS[kind]:
                         raise ReadDenied
-                    for batch in reader.iter_batches(batch_size=2048, use_threads=False):
+                    groups = None
+                    columns = None
+                    if kind == "ticks":
+                        groups = self._groups(reader, span, cursor)
+                        columns = [
+                            "available_us",
+                            "source_sequence",
+                            "bid",
+                            "ask",
+                            "exact_duplicate",
+                            "volume",
+                        ]
+                    for batch in reader.iter_batches(
+                        batch_size=2048, use_threads=False, row_groups=groups, columns=columns
+                    ):
                         self.check()
                         yield from batch.to_pylist()
         except OSError, ValueError, KeyError, TypeError:

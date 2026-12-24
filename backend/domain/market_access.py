@@ -1,14 +1,29 @@
 """Compute the complete scope of one window read without consulting a dataset."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from backend.domain.errors import CancelledRead
 from backend.domain.exposure import INSTRUMENTS, Period, Reason
 from backend.domain.market_time import FxCalendar, Timeframe
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _US = timedelta(microseconds=1)
 type Position = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class ReadControl:
+    """Check progress and interrupt blocking reads on this call's termination."""
+
+    active: Callable[[], bool]
+    on_finish: Callable[[Callable[[], None]], bool]
+
+    def __call__(self) -> None:
+        """Stop the read when its caller is no longer waiting."""
+        if not self.active():
+            raise CancelledRead
 
 
 def identifier(value: str) -> bool:
