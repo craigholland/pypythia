@@ -75,7 +75,7 @@ def test_resume_after_history_write_failure(tmp_path, monkeypatch):
         with maintenance.administrator() as db:
             db.execute("CREATE TABLE exposure_history (id int PRIMARY KEY)")
             db.execute("INSERT INTO exposure_history VALUES (1)")
-            db.execute("DROP TABLE exposure_events, exposure_checkpoints")
+            db.execute("DROP TABLE exposure_events, exposure_checkpoints, market_versions")
             db.execute("DELETE FROM schema_history WHERE version >= 2")
             db.execute("ALTER TABLE diagnostics DROP COLUMN provider_id")
             db.execute("ALTER TABLE schema_history ADD CONSTRAINT interrupt CHECK (version<2)")

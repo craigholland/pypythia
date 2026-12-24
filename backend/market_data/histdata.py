@@ -61,6 +61,14 @@ class Month:
     _csv: bytes = field(repr=False)
     _duplicate_offsets: frozenset[int] = field(repr=False)
 
+    def verify_snapshot(self) -> None:
+        """Confirm the exact validated bytes and duplicate count at publication handoff."""
+        if (
+            hashlib.sha256(self._csv).hexdigest() != self.quality.csv_sha256
+            or len(self._duplicate_offsets) != self.quality.coverage.identical_duplicates
+        ):
+            raise ValueError("Changed source snapshot")
+
     def rows(self, first_sequence: int) -> Iterator[Quote]:
         """Stream original rows with contiguous positions assigned by manifest file order."""
         if type(first_sequence) is not int or not 0 <= first_sequence <= 2**64 - self.quality.rows:

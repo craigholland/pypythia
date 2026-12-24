@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import stat
+from itertools import chain
 from pathlib import Path
 
 import pywintypes
@@ -46,7 +47,7 @@ def _tree(root: Path):
             yield child
 
 
-def _digest(path: Path) -> str:
+def file_digest(path: Path) -> str:
     """Hash the complete file rather than re-encoding decoded rows."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -88,7 +89,7 @@ def unpack(record: dict) -> dict[str, bytes]:
     }
 
 
-def capture(storage: Storage, folder: Path) -> dict[str, str]:
+def capture(storage: Storage, folder: Path, markets: dict[Path, str]) -> dict[str, str]:
     """Include the journal, all saved requests and every immutable publication."""
     for path in (
         storage.runtime / "State",
@@ -99,13 +100,16 @@ def capture(storage: Storage, folder: Path) -> dict[str, str]:
     ):
         ordinary(path, directory=True)
     files = {}
-    for source in snapshot.stable_files(storage):
+    for source in chain(snapshot.stable_files(storage), markets):
         dataset = source.is_relative_to(storage.datasets)
         root = storage.datasets if dataset else storage.runtime
         name = "Datasets" if dataset else "Runtime"
         target = folder / name / source.relative_to(root)
         _copy(source, target)
-        files[target.relative_to(folder).as_posix()] = _digest(source)
+        checksum = file_digest(source)
+        if source in markets and (checksum != markets[source] or file_digest(target) != checksum):
+            raise ValueError("Market file changed during backup")
+        files[target.relative_to(folder).as_posix()] = checksum
     publications = {
         "Datasets/" + path.relative_to(storage.datasets).as_posix()
         for path in _tree(storage.datasets / "Published")
@@ -142,7 +146,7 @@ def verified(folder: Path, identity: str) -> dict:
     if record["id"] != identity:
         raise ValueError("Wrong backup identity")
     actual = {
-        path.relative_to(folder).as_posix(): _digest(path)
+        path.relative_to(folder).as_posix(): file_digest(path)
         for path in _tree(folder)
         if path != marker
     }
@@ -158,7 +162,7 @@ def install(folder: Path, record: dict, target: Storage) -> None:
         root = {"Runtime": target.runtime, "Datasets": target.datasets}[kind]
         destination = root / relative
         _copy(folder / name, destination)
-        if _digest(destination) != digest:
+        if file_digest(destination) != digest:
             raise ValueError("Restored file differs from verified inventory")
         if kind == "Datasets":
             destination.chmod(stat.S_IREAD)

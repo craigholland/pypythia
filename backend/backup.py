@@ -11,7 +11,7 @@ import psycopg
 
 from backend.adapters import backup_files as files
 from backend.adapters import backup_tables as tables
-from backend.adapters import exposure, maintenance, runtime, schema, snapshot
+from backend.adapters import exposure, maintenance, market_catalog, runtime, schema, snapshot
 from backend.adapters.database import RecoveryNote, protect, provision, stop_failed
 from backend.adapters.exposure_mirror import Mirror
 from backend.adapters.exposure_volume import independent
@@ -63,7 +63,9 @@ def backup() -> str:
                 "inventory": before,
                 "checkpoint": asdict(checkpoint),
                 "tables": tables.export(db, folder / "Tables"),
-                "files": files.capture(storage, folder),
+                "files": files.capture(
+                    storage, folder, market_catalog.inventory(db, storage.datasets)
+                ),
             }
             if (
                 runtime.read("settings.json") != settings
@@ -132,6 +134,7 @@ def _import(folder: Path, record: dict, target: Storage) -> None:
     with maintenance.administrator() as db, db.transaction() as tx:
         tables.require_disabled(db)
         tables.populate(db, folder / "Tables", record["tables"])
+        market_catalog.inventory(db, target.datasets)
         if (
             snapshot.inventory(target, db) != record["inventory"]
             or files.credentials(target.runtime) != record["credentials"]
@@ -169,6 +172,7 @@ def _enable(target: Storage, staged: dict, record: dict, merged: AccessHistory) 
         with tables.locked() as db:
             tables.require_disabled(db)
             latest = tables.RecoveryStore().snapshot()
+            market_catalog.inventory(db, target.datasets)
             if (
                 snapshot.inventory(target, db) != record["inventory"]
                 or latest.checkpoint != merged.checkpoint
