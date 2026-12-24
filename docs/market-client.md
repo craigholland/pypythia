@@ -9,6 +9,9 @@ placeholders and the workspace can still remember the selected timeframe.
 
 ## Native API
 
+The [server access boundary](market-access.md) applies to both native
+clients and direct callers on every page.
+
 Call the asynchronous functions in `pythia_client::market` from the native
 layer. Each accepts its generated request and returns the complete ordered
 vector of its generated reply pages, or an error. The Python server bindings

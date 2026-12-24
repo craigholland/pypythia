@@ -1,0 +1,198 @@
+"""Authorize chart and inspection pages before consulting a snapshot, cache or file."""
+
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from threading import Lock
+from typing import Never
+from uuid import UUID, uuid4, uuid5
+
+from backend.domain.errors import ExposureFailure, ReadDenied, StaleRead, UnknownDataset
+from backend.domain.exposure import AccessEvent, Period, Reason
+from backend.domain.market_access import (
+    Development,
+    Permit,
+    Position,
+    ReadPolicy,
+    Selection,
+    identifier,
+)
+from backend.domain.market_time import AVAILABILITY_RULE, FxCalendar
+from backend.research_engine.exposure import Exposure
+
+_REFUSALS = UUID("1e34a85c-a5f0-4ef9-80f4-0ad50ee3763a")
+
+
+@dataclass(frozen=True)
+class Slice[T]:
+    """A bounded reader result. The step position must stay fixed across all pages."""
+
+    value: T
+    cursor: Position | None = None
+    more: bool = False
+
+
+@dataclass(frozen=True)
+class Page[T]:
+    """One authorized result bound to a launch-local snapshot."""
+
+    data: Slice[T]
+    snapshot: str
+    continuation: bytes
+
+
+@dataclass
+class _Snapshot:
+    """Remember bindings and offsets only. Never retain prices in the authorization layer."""
+
+    permit: Permit
+    identity: str = field(default_factory=lambda: uuid4().hex)
+    tokens: list[bytes] = field(default_factory=lambda: [b""])
+    cursor: Position | None = None
+    complete: bool = False
+
+
+class MarketAccess:
+    """Serve one authenticated principal on one launch using an independent local policy."""
+
+    def __init__(
+        self,
+        caller: str,
+        launch: str,
+        calendar: FxCalendar,
+        policy: Callable[[], ReadPolicy | None],
+        resolve: Callable[[str, str], Development | None],
+        evidence: Exposure,
+        now_us: Callable[[], int],
+    ):
+        """Inject price-free lookups only. Never acquire an audit lock for an allowed request."""
+        if not identifier(caller) or not identifier(launch):
+            raise ValueError("Missing authenticated market identity")
+        self.caller = caller
+        self.launch = launch
+        self.calendar = calendar
+        self.policy = policy
+        self.resolve = resolve
+        self.evidence = evidence
+        self.now_us = now_us
+        self._guard = Lock()
+        self._reads: OrderedDict[str, _Snapshot] = OrderedDict()
+        self._attempts: OrderedDict[UUID, AccessEvent] = OrderedDict()
+
+    def _deny(self, query: Selection, span: Period, reason: Reason, revision: str) -> Never:
+        """Persist only a refusal. An unavailable local writer cannot change the outcome."""
+        key = uuid5(_REFUSALS, repr((self.caller, self.launch, query, span, reason, revision)))
+        with self._guard:
+            if key not in self._attempts:
+                self._attempts[key] = AccessEvent(
+                    key,
+                    self.caller,
+                    query.instrument,
+                    span,
+                    query.version,
+                    revision,
+                    self.now_us(),
+                    reason,
+                )
+                if len(self._attempts) > 1024:
+                    self._attempts.popitem(last=False)
+            event = self._attempts[key]
+        # Never hold the window registry lock across a potentially blocked writer.
+        try:
+            self.evidence.record(event)
+        except OSError, ExposureFailure:
+            raise ReadDenied from None
+        raise ReadDenied
+
+    def _permit(self, query: Selection) -> Permit:
+        """Check the shared split before disclosing version existence or retry state."""
+        try:
+            span = query.contributions(self.calendar)
+        except ValueError, OverflowError:
+            self._deny(query, query.period, Reason.UNKNOWN, "unknown")
+        try:
+            current = self.policy()
+        except OSError, ValueError, ExposureFailure:
+            current = None
+        if current is None:
+            self._deny(query, span, Reason.UNKNOWN, "unknown")
+        reason = current.refusal(span)
+        if reason is not None:
+            self._deny(query, span, reason, current.revision)
+        if current.revision != query.revision:
+            raise StaleRead
+        try:
+            dataset = self.resolve(query.version, query.instrument)
+        except OSError, ValueError, ExposureFailure:
+            self._deny(query, span, Reason.UNKNOWN, current.revision)
+        if dataset is None:
+            raise UnknownDataset
+        if dataset != Development(
+            query.version,
+            query.instrument,
+            current.revision,
+            current.development,
+            self.calendar.identity,
+            AVAILABILITY_RULE,
+            "development",
+            "development",
+        ):
+            self._deny(query, span, Reason.UNKNOWN, current.revision)
+        return Permit(self.caller, self.launch, query, span, dataset)
+
+    def read[T](
+        self, query: Selection, continuation: bytes, fetch: Callable[[Permit, int], Slice[T]]
+    ) -> Page[T]:
+        """Check the full contribution before resolving the token, and recheck before delivery.
+
+        The fetch adapter receives only the authorized development projection.
+        No file, page lookup, cache access or next-tick search may precede it.
+        """
+        permit = self._permit(query)
+        with self._guard:
+            state = self._reads.get(query.request_id)
+            if state is None:
+                if continuation:
+                    raise StaleRead
+                state = _Snapshot(permit)
+                self._reads[query.request_id] = state
+                if len(self._reads) > 256:
+                    self._reads.popitem(last=False)
+            if state.permit != permit or continuation not in state.tokens:
+                raise StaleRead
+            index = state.tokens.index(continuation)
+
+        try:
+            data = fetch(permit, index)
+        except ReadDenied:
+            self._deny(query, permit.contributing, Reason.UNKNOWN, permit.dataset.revision)
+        if self._permit(query) != permit:
+            raise StaleRead
+        if query.advance:
+            if (
+                data.cursor is None
+                or query.cursor is None
+                or data.cursor <= query.cursor
+                or not query.period.start_us <= data.cursor[0] < query.period.end_us
+            ):
+                raise StaleRead
+        elif data.cursor != query.cursor:
+            raise StaleRead
+
+        with self._guard:
+            if self._reads.get(query.request_id) is not state:
+                raise StaleRead
+            if state.complete or len(state.tokens) > 1:
+                if state.cursor != data.cursor:
+                    raise StaleRead
+            if index == len(state.tokens) - 1 and not state.complete:
+                state.cursor = data.cursor
+                if data.more:
+                    if len(state.tokens) >= 256:
+                        raise StaleRead
+                    state.tokens.append(uuid4().bytes)
+                else:
+                    state.complete = True
+            if data.more != (index + 1 < len(state.tokens)):
+                raise StaleRead
+            return Page(data, state.identity, state.tokens[index + 1] if data.more else b"")

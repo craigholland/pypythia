@@ -35,3 +35,15 @@ class ExposureConflict(ExposureFailure):
 
 class CursorAhead(ValueError):
     """A cursor cannot be ahead of the journal in its own generation."""
+
+
+class ReadDenied(RuntimeError):
+    """The complete market contribution could not be authorized."""
+
+
+class StaleRead(RuntimeError):
+    """The policy, snapshot or original read identity no longer matches."""
+
+
+class UnknownDataset(RuntimeError):
+    """No immutable version exists within the already authorized scope."""
