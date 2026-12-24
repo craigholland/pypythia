@@ -6,16 +6,18 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import psycopg
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from backend.adapters import runtime
 from backend.adapters.development_files import FileRecord, development_file
 from backend.adapters.market_parquet import SCHEMAS
+from backend.adapters.market_projection import contributions
 from backend.domain.errors import CancelledRead, MarketLimit, ReadDenied
 from backend.domain.exposure import Period
 from backend.domain.market_access import Development, Permit, Position, ReadControl, ReadPolicy
 from backend.domain.market_bars import PERIOD_IDS
-from backend.domain.market_replay import Candle, MarketView, MonthSlice, Offer, Tick
+from backend.domain.market_replay import Candle, Contribution, MarketView, MonthSlice, Offer, Tick
 from backend.domain.market_time import AVAILABILITY_RULE, Timeframe
 
 # Bound transport before libpq allocates a result. Stream catalog rows one at a time.
@@ -190,7 +192,7 @@ class MarketStore:
         except KeyError, TypeError, ValueError:
             raise ReadDenied from None
         parts = _Partitions(self.datasets, permit, records, check)
-        return MarketView(offer.scale, months, parts.ticks, parts.finals)
+        return MarketView(offer.scale, months, parts.ticks, parts.finals, parts.projection)
 
 
 class _Partitions:
@@ -226,7 +228,9 @@ class _Partitions:
             result.append(i)
         return result
 
-    def _rows(self, kind: str, span: Period, cursor: Position | None) -> Iterator[dict]:
+    def _batches(
+        self, kind: str, span: Period, cursor: Position | None, *, replay: bool = False
+    ) -> Iterator[pa.RecordBatch]:
         """Check cancellation during hashing and decoding. Skip files wholly in the future."""
         try:
             for record in self.records:
@@ -253,16 +257,26 @@ class _Partitions:
                             "source_sequence",
                             "bid",
                             "ask",
-                            "exact_duplicate",
-                            "volume",
                         ]
+                        if not replay:
+                            columns.extend(("exact_duplicate", "volume"))
                     for batch in reader.iter_batches(
                         batch_size=2048, use_threads=False, row_groups=groups, columns=columns
                     ):
                         self.check()
-                        yield from batch.to_pylist()
+                        yield batch
         except OSError, ValueError, KeyError, TypeError:
             raise ReadDenied from None
+
+    def _rows(self, kind: str, span: Period, cursor: Position | None) -> Iterator[dict]:
+        """Preserve raw source order for stepping, inspection and stored candles."""
+        for batch in self._batches(kind, span, cursor):
+            yield from batch.to_pylist()
+
+    def projection(self, span: Period, cursor: Position) -> Iterator[Contribution]:
+        """Reduce only eligible observations within the existing permit and read budget."""
+        for batch in self._batches("ticks", span, cursor, replay=True):
+            yield from contributions(batch, span, self.permit.selection.period, cursor)
 
     def ticks(self, span: Period, cursor: Position | None) -> Iterator[Tick]:
         """Yield source order, enforcing the exact inclusive replay cutoff on every row."""
