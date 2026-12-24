@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SITE = Path(".venv/Lib/site-packages")
 PACKAGE = SITE / "pythia_api"
-METADATA = SITE / "pypythia_grpc-1.0.0.dist-info/METADATA"
+METADATA = SITE / "pypythia_grpc-1.1.0.dist-info/METADATA"
 FIXTURE = Path("contracts/fixtures/health-mixed.json")
 SCHEMA = Path("contracts/proto/pythia_api/v1/platform.proto")
 
@@ -50,7 +50,7 @@ def test_materializes_only_locked_resources(project):
     assert run(project, "--prepare").returncode == 0
     folder = project / "contracts"
     files = [p for p in folder.rglob("*") if p.is_file()]
-    assert len(files) == 5
+    assert len(files) == 7
     for path in files:
         assert path.read_bytes() == (project / PACKAGE / path.relative_to(project)).read_bytes()
     assert run(project).returncode == 0
@@ -62,11 +62,17 @@ def test_materializes_only_locked_resources(project):
         (METADATA, "version", "installed pypythia-grpc"),
         (PACKAGE / "v1/worker_pb2.py", "append", "worker_pb2.py"),
         (PACKAGE / "v1/platform_pb2_grpc.py", "append", "platform_pb2_grpc.py"),
+        (PACKAGE / "v1/market_pb2_grpc.py", "append", "market_pb2_grpc.py"),
+        (PACKAGE / "v1/market_pb2.pyi", "remove", "market_pb2.pyi"),
+        (PACKAGE / "contracts/fixtures/market-reads.json", "remove", "market-reads.json"),
+        (PACKAGE / "contracts/proto/pythia_api/v1/market.proto", "append", "market.proto"),
         (PACKAGE / "v1/stale_pb2.py", "append", "stale_pb2.py"),
         (PACKAGE / FIXTURE, "append", "health-mixed.json"),
         (PACKAGE / SCHEMA, "remove", "platform.proto"),
         (Path("pythia_api/v1/platform_pb2.py"), "append", "checkout-local"),
         (Path("uv.lock"), "digest", "uv.lock"),
+        (Path("uv.lock"), "url", "uv.lock"),
+        (Path("pyproject.toml"), "url", "pyproject.toml"),
     ],
 )
 def test_reject_drift_before_extraction(project, path, change, reason):
@@ -74,7 +80,9 @@ def test_reject_drift_before_extraction(project, path, change, reason):
     if change == "remove":
         target.unlink()
     elif change == "version":
-        target.write_text(target.read_text().replace("Version: 1.0.0", "Version: 1.0.1"))
+        target.write_text(target.read_text().replace("Version: 1.1.0", "Version: 1.0.0"))
+    elif change == "url":
+        target.write_text(target.read_text().replace("/download/1.1.0/", "/download/other/"))
     elif change == "digest":
         digest = json.loads((project / "tools/contract-release.json").read_bytes())["sha256"]
         target.write_text(target.read_text().replace(digest, "f" * 64))
@@ -87,7 +95,16 @@ def test_reject_drift_before_extraction(project, path, change, reason):
     assert not (project / "contracts").exists()
 
 
-@pytest.mark.parametrize("path", [FIXTURE, SCHEMA, Path("contracts/stale.proto")])
+@pytest.mark.parametrize(
+    "path",
+    [
+        FIXTURE,
+        SCHEMA,
+        Path("contracts/stale.proto"),
+        Path("contracts/fixtures/market-reads.json"),
+        Path("contracts/proto/pythia_api/v1/market.proto"),
+    ],
+)
 def test_never_silently_overwrite_stale_client_inputs(project, path):
     assert run(project, "--prepare").returncode == 0
     (project / path).write_bytes(b"stale")

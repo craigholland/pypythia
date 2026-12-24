@@ -2507,6 +2507,7 @@ dependencies = [
 name = "pythia-client"
 version = "0.3.0"
 dependencies = [
+ "base64 0.22.1",
  "prost",
  "protoc-bin-vendored",
  "serde",

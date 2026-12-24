@@ -265,6 +265,7 @@ test("one retained view per destination, with honest empty regions", async () =>
       expect(
         Array.from(view.querySelectorAll(".chart .mono"), (a) => a.textContent),
       ).toEqual(["1W", "1D", "4H", "1H", "15m", "5m"]);
+      expect(view.textContent).toContain("Market data unavailable");
       for (const title of ["Tools", "Fundamentals", "Entry check", "Replay"])
         expect(view.textContent).toContain(title);
     } else if (name === "Expression Designer") {

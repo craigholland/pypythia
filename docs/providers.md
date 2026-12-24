@@ -9,7 +9,7 @@ ledger. Leave `ENABLE_PYTHIA_CORE=false` for a standalone installation.
 1. Pin the same [verified contract wheel](../README.md#shared-contract-package)
    in each independent Python environment. Install the `grpc` extra for the provider.
    Workers can use `pythia_api.v1.worker_pb2` with the base package alone.
-   Other implementations can generate from the [released v1 schemas](https://github.com/craigholland/pypythia-grpc/tree/1493f3543ddb2a341a151f4e0e86f2fa0c851833/contracts/proto/pythia_api/v1).
+   Other implementations can generate from the [released v1 schemas](https://github.com/craigholland/pypythia-grpc/tree/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/contracts/proto/pythia_api/v1).
 2. Have the operator apply the [provider and worker settings](workers.md#configure-a-host).
    The backend reads a stable identity, command, working directory and worker
    specifications at startup. A provider cannot register itself.
