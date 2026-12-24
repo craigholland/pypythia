@@ -12,10 +12,38 @@ GAP_THRESHOLD = timedelta(minutes=5)
 
 
 class SideOrder(StrEnum):
-    """One interpretation of both price columns for the entire source."""
+    """One interpretation of the two source price columns."""
 
     BID_FIRST = "bid-first"
     ASK_FIRST = "ask-first"
+
+    def at(self, row: int) -> SideOrder:
+        """Use the same layout for every physical row of a uniform source."""
+        return self
+
+    def bid_ask(self, first: Decimal, second: Decimal) -> tuple[Decimal, Decimal]:
+        """Read the two original values in the declared layout without sorting them."""
+        return (first, second) if self is SideOrder.BID_FIRST else (second, first)
+
+
+@dataclass(frozen=True)
+class SideSwitch:
+    """A reviewed boundary between two consecutive source column layouts."""
+
+    switch_row: int
+    before: SideOrder
+    after: SideOrder
+    review_sha256: str
+    evidence_sha256: str
+
+    def at(self, row: int) -> SideOrder:
+        """Resolve by original one-based row, independently of timestamp order."""
+        return self.before if row < self.switch_row else self.after
+
+    @property
+    def value(self) -> str:
+        """Bind both layouts and their first rows to the decoded digest."""
+        return f"{self.before.value}@1,{self.after.value}@{self.switch_row}"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -134,7 +162,7 @@ class Quality:
     csv_sha256: str
     decoded_sha256: str
     calendar: str
-    order: SideOrder
+    order: SideOrder | SideSwitch
     fractional_digits: int
     price_scale: int
     volume_available: bool

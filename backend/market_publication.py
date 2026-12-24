@@ -99,7 +99,7 @@ def _stream(month: Month, plan: Publication, first: int, bars: CompletedBars, ap
             if plan.classify(micros(month.clock.instant(original))) != period:
                 raise ValueError("Time correction crosses an access boundary")
             stamp = month.clock.wall_at(q.position.available_at).isoformat()
-        canonical = quality.order == SideOrder.BID_FIRST or (change and change.prices)
+        canonical = quality.order.at(count) == SideOrder.BID_FIRST or (change and change.prices)
         left, right = (q.bid, q.ask) if canonical else (q.ask, q.bid)
         decoded.update(f"{count},{stamp},{left:f},{right:f},{q.source_volume:f}\n".encode("ascii"))
         bid, ask = scaled(q.bid, plan.price_scale), scaled(q.ask, plan.price_scale)

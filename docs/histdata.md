@@ -46,11 +46,43 @@ A UTC instant can fall in the following month. Keep the original stamp.
 Report whole seconds when all fractions are zero and millisecond precision
 when any fraction is nonzero. Bare seconds retain zero fractional digits.
 
-The first unequal pair without a price correction establishes the file
-order. Every other uncorrected unequal
-pair must agree. Equal sides are valid in either order. All-equal,
-mixed-order, malformed and empty files block the entire handoff. No
-automatic price swap, timestamp repair, exclusion or gap fill occurs.
+By default the first unequal pair without a price correction establishes
+the file order. Every other uncorrected unequal pair must agree. Equal
+sides are valid in either order. All-equal, unreviewed mixed-order,
+malformed and empty files block the entire handoff. No automatic price
+sorting, timestamp repair, exclusion or gap fill occurs.
+
+## Reviewed column order
+
+For a development ZIP with one verified change in column order, the
+operator can add `side-order-review.csv` alongside `price-review.csv` in
+the trusted patch directory. Use UTF-8 with this header in order.
+
+```text
+pair,source_sha256,source_rows,switch_row,previous_stamp,switch_stamp,before,after,status,evidence_sha256,reviewer
+```
+
+Record one decision per ZIP and pair-month. Use the uppercase pair,
+lowercase ZIP SHA-256, total physical rows and **first one-based row of
+the second layout**. Copy the raw timestamp of the immediately preceding
+row and of the switch row. Timestamps may tie or reverse. Set the two
+layouts to `ask-first` and `bid-first` in the observed order. The first
+layout runs from row one through the row preceding the switch. The
+second covers every remaining row.
+
+Only `approved` activates a decision. Supply the lowercase SHA-256 of the
+private supporting evidence and a printable reviewer. Keep the evidence
+for independent verification. The importer records its digest and never
+follows external references. A missing file or an inactive decision
+(`provisional`, `rejected` or `unresolved`) grants no change.
+
+For whole-file synthetic inspection, pass both `--patch-dir` and
+`--development-us`. In Python pass `sides=load_sides(directory)` alongside
+the clock and row ledger. The archive publisher supplies these automatically.
+Every original instant must lie in development. Both boundary rows must
+have unequal sides. Every row must agree with its declared layout before
+any separate price correction. A mismatch blocks the file. Equal quotes
+away from the boundary, duplicate rows and original decimals are retained.
 
 ## Reviewed corrections
 
@@ -62,8 +94,8 @@ ZIP has no authority to select its own review ledger.
 .\.venv\Scripts\python.exe -m tools.inspect_month $syntheticZip --patch-dir $reviewDirectory
 ```
 
-Use UTF-8 CSV with this header in order. The importer reads only this
-file and never follows a reference or a URL.
+Use UTF-8 CSV with this header in order. Only this file can provide
+individual replacements. The importer never follows a reference or a URL.
 
 ```text
 pair,source_sha256,csv_row,raw_stamp,raw_first,raw_second,reason,context_file,context_locator,forexite_low_at_plus5,forexite_high_at_plus5,status,verified_bid,verified_ask,verified_stamp_utc,evidence_url,evidence_locator,reviewer
@@ -128,6 +160,12 @@ first and second decimal in **source column order**, and volume with commas.
 Use fixed-point decimal formatting preserving scale, then one LF. Finally
 append `bid-first` or `ask-first` without a newline. File compression, line
 endings and manifest sequence offsets have no effect on this digest.
+
+For a reviewed switch, append the two layouts and their first rows
+instead, for example `ask-first@1,bid-first@4`. The quality report's
+`order` field then contains `before`, `after`, `switch_row`, the evidence
+digest and the digest of the approved record computed as below. A uniform
+month retains the single order string and the original digest format.
 
 For approved prices the decoded line uses verified bid then ask. For
 approved times it uses the effective source wall time in Python ISO

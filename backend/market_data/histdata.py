@@ -20,10 +20,11 @@ from backend.domain.market_quotes import (
     Quarantine,
     Quote,
     SideOrder,
+    SideSwitch,
     observation_gap,
 )
 from backend.domain.market_time import FxCalendar, ReplayCursor, SourceClock, Timeframe
-from backend.market_data.corrections import Correction, recheck, select
+from backend.market_data.corrections import Correction, SideReview, recheck, select, select_side
 
 _ARCHIVE = re.compile(r"HISTDATA_COM_ASCII_([A-Z]{6})_T_([0-9]{6})\.zip", re.ASCII | re.I)
 _STAMP = re.compile(rb"[0-9]{8} (?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9](?:[0-9]{3})?")
@@ -96,9 +97,7 @@ class Month:
             change = changes.get(number)
             effective = change.instant if change and change.instant else self.clock.instant(wall)
             position = ReplayCursor(effective, first_sequence + number - 1)
-            bid, ask = (
-                (first, second) if self.quality.order is SideOrder.BID_FIRST else (second, first)
-            )
+            bid, ask = self.quality.order.at(number).bid_ask(first, second)
             if change and change.prices:
                 bid, ask = change.prices
             yield Quote(
@@ -122,6 +121,8 @@ def _coverage(
     calendar: FxCalendar,
     replacements: dict[int, tuple[Decimal, Decimal]],
     duplicates: set[int],
+    order: SideOrder | SideSwitch,
+    switch_offset: int,
 ) -> tuple[Coverage, frozenset[int]]:
     """Walk a separate chronological index so even nonadjacent ties count once."""
     index.sort()
@@ -154,7 +155,13 @@ def _coverage(
                 fields = _fields(line)
                 if fields is None:
                     raise RuntimeError("Validated tie failed to decode")
-                sides.add(replacements.get(offset, fields[2:4]))
+                # The sorted tie index stores byte offsets, not row numbers.
+                if isinstance(order, SideSwitch):
+                    layout = order.before if offset < switch_offset else order.after
+                else:
+                    layout = order
+                pair = layout.bid_ask(fields[2], fields[3])
+                sides.add(replacements.get(offset, pair))
             differing += len(sides) > 1
         if week is None or instant >= week.end:
             week = calendar.interval(instant, Timeframe.WEEK)
@@ -184,9 +191,11 @@ def _validate(
     calendar: FxCalendar,
     changes: tuple[Correction, ...],
     clock: SourceClock,
+    review: SideReview | None,
 ) -> Month | Quarantine:
-    """Require a consistent side convention across the complete file before handing off rows."""
-    order = None
+    """Require a uniform layout or validate the reviewed switch against every source row."""
+    order: SideOrder | SideSwitch | None = review.order if review else None
+    switch_offset = 0
     previous = None
     origin = None
     backward = digits = scale = offset = 0
@@ -217,6 +226,20 @@ def _validate(
             instant = clock.instant(wall)
         except ValueError:
             return Quarantine("source-clock", source, number, Finding.IMPORTER_DEFECT)
+        if review:
+            if not clock.reviewed(instant):
+                raise InvalidReview
+            if number == review.order.switch_row - 1:
+                if stamp != review.previous_stamp or first == second:
+                    raise InvalidReview
+            if number == review.order.switch_row:
+                if stamp != review.switch_stamp or first == second:
+                    raise InvalidReview
+                switch_offset = offset
+            # A separate price approval cannot hide contradictory source order.
+            bid, ask = review.order.at(number).bid_ask(first, second)
+            if bid > ask:
+                raise InvalidReview
         effective_stamp = stamp
         change = pending.pop(number, None)
         if change:
@@ -245,7 +268,7 @@ def _validate(
                 replacements[offset] = change.prices
         if first <= 0 or second <= 0 or volume < 0:
             return Quarantine("invalid-value", source, number)
-        if first != second and not (change and change.prices):
+        if not review and first != second and not (change and change.prices):
             observed = SideOrder.BID_FIRST if first < second else SideOrder.ASK_FIRST
             if order is not None and order != observed:
                 return Quarantine("mixed-order", source, number)
@@ -268,6 +291,8 @@ def _validate(
         elapsed = (instant - origin) // _MILLISECOND
         index.append(elapsed * len(data) + offset)
         offset += len(raw)
+    if review and (not switch_offset or len(index) != review.rows):
+        raise InvalidReview
     if pending or any(
         c.instant and c.instant.microsecond and (not digits or len(c.original[0]) == 15)
         for c in changes
@@ -278,9 +303,9 @@ def _validate(
     if order is None:
         return Quarantine("ambiguous-order", source)
     decoded.update(order.value.encode("ascii"))
-    if order is SideOrder.ASK_FIRST:
-        replacements = {pos: (ask, bid) for pos, (bid, ask) in replacements.items()}
-    coverage, duplicate_offsets = _coverage(data, index, origin, calendar, replacements, duplicates)
+    coverage, duplicate_offsets = _coverage(
+        data, index, origin, calendar, replacements, duplicates, order, switch_offset
+    )
     quality = Quality(
         instrument=instrument,
         month=month,
@@ -337,6 +362,7 @@ def read_month(
     calendar: FxCalendar,
     *,
     ledger: tuple[Correction, ...] = (),
+    sides: tuple[SideReview, ...] = (),
     clock: SourceClock | None = None,
 ) -> Month | Quarantine:
     """Snapshot one file read-only and return either a whole month or a safe blocking result."""
@@ -365,11 +391,12 @@ def read_month(
         return Quarantine("archive-reader", source, finding=Finding.IMPORTER_DEFECT)
     try:
         changes = select(recheck(ledger), instrument, month, source)
+        review = select_side(sides, instrument, month, source)
         if clock is None:
             clock = SourceClock(calendar.new_york, None)
         if clock.new_york is not calendar.new_york:
             return Quarantine("source-clock", source, finding=Finding.IMPORTER_DEFECT)
-        result = _validate(data, instrument, month, source, calendar, changes, clock)
+        result = _validate(data, instrument, month, source, calendar, changes, clock, review)
         if isinstance(result, Quarantine):
             # Count all physical CSV records from the same verified bytes, including
             # rows after the first fault and a final row without a line terminator.
