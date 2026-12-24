@@ -80,17 +80,21 @@ export function MarketChart({
 }) {
   const target = useRef<HTMLDivElement>(null);
   const view = useRef<ReturnType<typeof createChart> | null>(null);
+  const draw = useRef<
+    ((data: NonNullable<ReturnType<typeof points>>["data"]) => void) | null
+  >(null);
   const [zoomed, zoom] = useState(false);
   const scale = pages[0].priceScale;
-  const [hover, setHover] = useState<Bar>();
+  const [hover, setHover] = useState<number>();
   const [failed, fail] = useState(false);
   const { bars, gaps, plot } = useMemo(() => {
     const bars = pages.flatMap((p) => p.series[index].bars);
     const gaps = pages.flatMap((p) => p.series[index].gaps);
     return { bars, gaps, plot: points(bars, gaps, side) };
   }, [pages, index, side]);
+  const ready = !!plot?.byTime.size && !failed;
   useLayoutEffect(() => {
-    if (!target.current || !plot || !plot.byTime.size) return;
+    if (!target.current || !ready) return;
     let chart: ReturnType<typeof createChart> | undefined;
     try {
       chart = createChart(target.current, {
@@ -126,21 +130,40 @@ export function MarketChart({
         borderVisible: false,
         priceLineVisible: false,
       });
-      series.setData(plot.data);
-      chart.timeScale().fitContent();
+      let first = true;
+      draw.current = (data) => {
+        series.setData(data);
+        if (first) chart?.timeScale().fitContent();
+        first = false;
+      };
       view.current = chart;
       chart.subscribeCrosshairMove(({ time }) =>
-        setHover(typeof time === "number" ? plot.byTime.get(time) : undefined),
+        setHover(typeof time === "number" ? time : undefined),
       );
     } catch {
       fail(true);
     }
     return () => {
       view.current = null;
+      draw.current = null;
       chart?.remove();
     };
-  }, [plot, scale]);
-  const bar = hover ?? bars.at(-1);
+  }, [ready, scale]);
+  // All panels consume one fully validated frame before React yields to paint.
+  useLayoutEffect(() => {
+    if (!plot || !ready) {
+      zoom(false);
+      setHover(undefined);
+      return;
+    }
+    try {
+      draw.current?.(plot.data);
+    } catch {
+      fail(true);
+    }
+  }, [plot, ready]);
+  const bar =
+    (hover !== undefined ? plot?.byTime.get(hover) : undefined) ?? bars.at(-1);
   if (!plot || failed)
     return <p role="alert">Chart unavailable for this snapshot.</p>;
   return (

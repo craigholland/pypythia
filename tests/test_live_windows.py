@@ -21,6 +21,7 @@ class Desktop:
         self.events = queue.Queue()
         self.observations = []
         self.mounts = []
+        self.bars = []
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self):
@@ -31,15 +32,17 @@ class Desktop:
     def send(self, command):
         print(command, file=self.process.stdin, flush=True)
 
-    def wait(self, expected):
-        end = time.monotonic() + 15
+    def wait(self, expected, timeout=15):
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
-            line = self.events.get(timeout=15)
+            line = self.events.get(timeout=timeout)
             event, _, data = line.partition(" ")
             if event == "OBSERVE":
                 self.observations.append(data)
             elif event == "MOUNT":
                 self.mounts.append(json.loads(data))
+            elif event == "BARS":
+                self.bars.append(json.loads(data))
             if event == expected:
                 if event == "EXIT":
                     assert self.process.wait(timeout=5) == 0

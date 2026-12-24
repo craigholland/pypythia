@@ -1,4 +1,4 @@
-//! Debug-only, hidden WebViews for the local Windows integration suite.
+//! Debug-only WebViews. Only the explicit two-display trial may show them.
 //! Only fixed UI actions are accepted. No paths, script or runtime commands.
 use crate::{
     desktop::{Action, Desktop},
@@ -39,6 +39,13 @@ pub fn preparing() {
 pub fn enabled() -> bool {
     std::env::var("PYPYTHIA_SMOKE").as_deref() == Ok("windows")
 }
+pub fn replay_trial() -> bool {
+    enabled()
+        && matches!(
+            std::env::var("PYPYTHIA_REPLAY_TRIAL").as_deref(),
+            Ok("visible" | "preflight")
+        )
+}
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         for line in std::io::stdin()
@@ -63,6 +70,28 @@ fn command(app: &AppHandle, cmd: &str) -> Result<(), Box<dyn std::error::Error +
             .ok_or("No secondary")
     };
     match cmd {
+        "trial-open" | "trial-seek" | "trial-warm" | "trial-run" if replay_trial() => {
+            let visible = std::env::var("PYPYTHIA_REPLAY_TRIAL").as_deref() == Ok("visible");
+            let windows = [main, secondary()?];
+            if visible && cmd == "trial-open" {
+                for w in &windows {
+                    w.set_focusable(false)?;
+                    w.maximize()?;
+                    w.show()?;
+                    if !w.is_maximized()? {
+                        return Err("Trial window is not maximized".into());
+                    }
+                }
+            }
+            for w in windows {
+                w.eval(format!(
+                    "({})('{}',{})",
+                    include_str!("replay-trial.js"),
+                    cmd,
+                    visible
+                ))?;
+            }
+        }
         "inspect" => {
             let layout = desktop.inspect(app, Action::Inspect)?;
             let mut frames = Vec::new();
@@ -87,7 +116,7 @@ fn command(app: &AppHandle, cmd: &str) -> Result<(), Box<dyn std::error::Error +
         "mark" => main.eval("document.querySelector('.inbox .mark-shown')?.click()")?,
         "markets" => main.eval("document.querySelectorAll('nav button')[1].click()")?,
         "chart-one" | "chart-six" | "chart-other" | "chart-deny" | "chart-refuse"
-        | "chart-check" => {
+        | "chart-check" | "chart-ties" | "chart-resume" | "chart-prefix" => {
             let window = if matches!(cmd, "chart-other" | "chart-check") {
                 secondary()?
             } else {
@@ -95,10 +124,11 @@ fn command(app: &AppHandle, cmd: &str) -> Result<(), Box<dyn std::error::Error +
             };
             let launch = app.state::<Runtime>().smoke_launch().ok_or("No launch")?;
             window.eval(format!(
-                "({})('{}',{})",
+                "({})('{}',{},{})",
                 include_str!("market-smoke.js"),
                 cmd,
-                json!(launch)
+                json!(launch),
+                json!(app.state::<Runtime>().smoke_ticket(window.label()))
             ))?;
         }
         "designer" => secondary()?.eval("document.querySelectorAll('nav button')[4].click()")?,

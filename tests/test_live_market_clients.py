@@ -1,4 +1,4 @@
-"""One synthetic monthly ZIP through the actual CLI, IPC and hidden chart canvases."""
+"""Synthetic monthly histories through the actual CLI, IPC and hidden chart canvases."""
 
 import os
 import subprocess
@@ -84,8 +84,13 @@ def windows():
         app.wait("SAVED")
         assert probe("chart-other") == second
         assert probe("chart-six") == first | {"charts": 6}
-        assert probe("chart-deny") == "denied"
+        assert probe("chart-ties") == "paused"
+        app.inspect(lambda s: sections(s) == ["Expression Designer", "Markets"])
+        assert probe("chart-check") == second
+        assert probe("chart-resume") == "restored"
+        assert probe("chart-prefix") == "unchanged"
         assert probe("chart-refuse") == "clear"
+        assert probe("chart-deny") == "denied"
         app.send("designer")
         app.inspect(lambda s: sections(s) == ["Markets", "Expression Designer"])
         assert probe("chart-check") == second
@@ -110,20 +115,56 @@ def test_monthly_clients_with_disconnected_mirror(tmp_path, media, monkeypatch):
         runtime.write(
             "settings.json", runtime.read("settings.json") | {"market_policy": asdict(policy)}
         )
-        item = monthly(
-            tmp_path, "202402", "".join(f"20240201 00{m:02}00,1.1000,1.1002,0\n" for m in range(60))
-        )
-        versions = sorted(publish(replace(plan, price_scale=n), CALENDAR, [item]) for n in [4, 5])
+
+        def history(folder, changed):
+            folder.mkdir()
+            return monthly(
+                folder,
+                "202402",
+                "20240201 000000,1.1001,1.1002,0\n" * 2
+                + "".join(
+                    f"20240201 00{m:02}00,8.9900,8.9902,0\n"
+                    if changed and m == 50
+                    else f"20240201 00{m:02}00,1.1000,1.1002,0\n"
+                    for m in range(60)
+                    if not (20 <= m < 25 or (changed and 35 <= m < 40))
+                ),
+            )
+
+        item = history(tmp_path / "original", False)
+        first = publish(plan, CALENDAR, [item])
+        later = publish(plan, CALENDAR, [history(tmp_path / "changed", True)])
+        versions = sorted([first, later, publish(replace(plan, price_scale=5), CALENDAR, [item])])
         status = cli("start")
         catalog = cli("market", "catalog")[0]
         assert [e["key"]["version"] for e in catalog["entries"]] == versions
         for version in versions:
             select = [plan.instrument, version, plan.revision, str(LEFT), str(RIGHT)]
-            assert cli("market", "quality", *select)[0]["months"][0]["rows"] == "60"
+            assert cli("market", "quality", *select)[0]["months"][0]["rows"] == (
+                "52" if version == later else "57"
+            )
             one = cli("market", "bars", *select, str(RIGHT - 1), MAX, "5m")[0]
             six = cli("market", "bars", *select, str(RIGHT - 1), MAX)[0]
             assert len(six["series"]) == 6 and one["series"] == six["series"][-1:]
-            assert len(one["series"][0]["bars"]) == 12 and six["cursor"]["sourceSequence"] == MAX
+            assert len(one["series"][0]["bars"]) == (10 if version == later else 11)
+            assert six["cursor"]["sourceSequence"] == MAX
+
+        def series(key, at_us):
+            return cli(
+                "market",
+                "bars",
+                plan.instrument,
+                key,
+                plan.revision,
+                str(LEFT),
+                str(RIGHT),
+                str(at_us),
+                MAX,
+            )[0]["series"]
+
+        earlier = at("2024-02-01 00:31:00")
+        assert series(first, earlier) == series(later, earlier)
+        assert series(first, RIGHT - 1) != series(later, RIGHT - 1)
         denied(versions[0], status, plan)
         windows()
         assert cli("status")["backend_pid"] == status["backend_pid"]

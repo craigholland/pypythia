@@ -6,7 +6,8 @@ backend. You can run the entire CPU path from this checkout alone.
 
 An optional [market reader](docs/market-reader.md) serves authorized synthetic
 market snapshots on that same backend. Use Overview for version and quality
-inspection and Markets for one or six charts. The [market client guide](docs/market-client.md)
+inspection and Markets to [seek, step or play](docs/market-client.md#replay-in-markets)
+one or six charts per window. The [market client guide](docs/market-client.md)
 also describes the matching read-only CLI commands. The operator archive
 import remains separate.
 
