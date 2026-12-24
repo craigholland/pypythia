@@ -74,5 +74,13 @@ Run the [locked local checks](../README.md#local-build-and-verification)
 with `-Offline` and again with `-Offline -Live`. The live tests use
 disposable PostgreSQL, a simulated unavailable backup location, a busy
 worker, actual TLS calls, locked database tables and cancelled requests.
-Separate reference replay, desktop and CLI acceptance and the real archive
-import remain outstanding.
+
+[Replay checks](../tests/test_live_replay.py) compare authenticated responses
+for all six clocks with a [tick-by-tick reference](../tests/replay_reference.py).
+It uses explicit UTC week openings and independent integer calculations.
+Only the opaque snapshot ID comes from the response. The fixture checks that
+changed future prices, gaps and duplicates cannot change an earlier view,
+including around monthly boundaries, weekend closures and both DST changes.
+It also delays final delivery, replaces a busy diagnostic worker after its
+job finishes and retries two previous versions after cache eviction.
+Desktop and CLI acceptance and the real archive comparison are separate.
