@@ -55,6 +55,9 @@ quality and synchronized bar reads. A backend without this optional service
 leaves market data unavailable. Startup, health, events and diagnostics
 continue independently.
 
+The [offline chart comparison](docs/chart-trial.md) is a separate synthetic
+experiment. Neither candidate is required to build or run PyPythia.
+
 The first check in a clean checkout installs the release using `uv.lock`.
 For a clean offline retest, use a second fresh clone with the same caches and
 run `pwsh -NoProfile -File .\tools\check.ps1 -Offline`. For a package-only
