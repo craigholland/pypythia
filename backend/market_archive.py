@@ -96,7 +96,11 @@ def _write(task: _Task) -> StagedMonth | Absence:
         # The trusted caller must supply the separately reviewed finding and approval.
         # A new reason, different witness row or importer fault is still a blocker.
         approved = source.exclusion
-        if approved is None or approved.defect != month.confirm_vendor_defect(source.sha256):
+        if (
+            approved is None
+            or month.source_rows != source.rows
+            or approved.defect != month.confirm_vendor_defect(source.sha256)
+        ):
             raise ValueError("Unexpected quarantine")
         return approved
     q = month.quality

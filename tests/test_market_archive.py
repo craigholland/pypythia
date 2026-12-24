@@ -85,11 +85,14 @@ def test_only_matching_reviewed_quarantine_can_be_excluded(tmp_path):
         f.writestr("EURUSD_202402.csv", "20240201 000001,1,2,0\n20240201 000002,3,2,0\n")
     digest = hashlib.sha256(b.path.read_bytes()).hexdigest()
     b = replace(b, sha256=digest, rows=2)
-    defect = Quarantine("mixed-order", digest, 2).confirm_vendor_defect(digest)
+    defect = Quarantine("mixed-order", digest, 2, source_rows=2).confirm_vendor_defect(digest)
     excluded = Absence(b.month, defect, "reviewed-fixture", "e" * 64)
     for bad in (
         b,
         excluded,
+        replace(b, exclusion=excluded, rows=1),
+        replace(b, exclusion=excluded, rows=3),
+        replace(b, exclusion=replace(excluded, defect=replace(defect, source_rows=3))),
         replace(b, exclusion=replace(excluded, defect=replace(defect, row_number=1))),
         replace(b, exclusion=replace(excluded, month="202403")),
     ):
@@ -100,6 +103,7 @@ def test_only_matching_reviewed_quarantine_can_be_excluded(tmp_path):
     assert meta["rows"] == a.rows
     _, entry, missing = meta["months"]
     assert entry["defect"] == asdict(defect)
+    assert entry["defect"]["source_rows"] == 2
     assert (
         entry["approval"] == excluded.approval
         and entry["evidence_sha256"] == excluded.evidence_sha256

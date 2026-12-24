@@ -39,6 +39,14 @@ def accepted(root, content, month="202407", **kwargs):
     return result
 
 
+@pytest.mark.parametrize("last", ["", "\n", "\r\n"])
+def test_quarantine_counts_records_beyond_the_first_witness(tmp_path, last):
+    text = "20240701 000001,0,1,0\r\n20240701 000002,1,2,0\n20240701 000002,1,2,0"
+    q = read_month(archive(tmp_path, text + last), CALENDAR)
+    assert isinstance(q, Quarantine)
+    assert (q.reason, q.row_number, q.source_rows) == ("invalid-value", 1, 3)
+
+
 def test_original_bytes_ties_and_repeatable_handoff(tmp_path):
     later = "20240701 000001000,7000,8000,0"
     # The trailing spaces change exact row identity without changing either side.

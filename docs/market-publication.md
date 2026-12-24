@@ -28,7 +28,9 @@ Keep paths, approvals, evidence and both clean copies outside Git.
 - For an approved source defect, supply the original surveyed file with
   its `exclusion` set to an `Absence` carrying the confirmed quarantine,
   approval reference and evidence digest. The publisher reopens the file
-  and requires the same digest, reason and witness row. A different finding,
+  and requires the same digest, source row count, reason and witness row.
+  The manifest keeps the rejected row count separate from imported rows.
+  A different finding,
   an unexpected success or an importer error stops publication.
 - Use up to 24 processes within the machine's memory budget. Each holds
   one source month and its chronological index. The coordinator reserves
