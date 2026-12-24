@@ -116,11 +116,13 @@ class Platform(api.PlatformServicer):
         *,
         resources: Callable[[], Telemetry] | None = None,
         history: EventHistory | None = None,
+        markets: bool = False,
     ):
         """Bind the shared application service without starting executors."""
         self.engine = engine
         self.resources = resources
         self.history = history
+        self.markets = markets
 
     def health(self):
         """Combine native status with this process's launch and contract metadata."""
@@ -155,7 +157,7 @@ class Platform(api.PlatformServicer):
             provider_enabled=current.provider_enabled,
             provider_ready=bool(current.features),
             provider_status=current.provider_status,
-            features=["diagnostic"],
+            features=["diagnostic", "market_snapshot_v1"] if self.markets else ["diagnostic"],
             worker_catalog=_catalog(current),
             resources=_resources(self.resources(), launch) if self.resources else None,
             dataset=state.dataset,

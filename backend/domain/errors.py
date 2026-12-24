@@ -47,3 +47,15 @@ class StaleRead(RuntimeError):
 
 class UnknownDataset(RuntimeError):
     """No immutable version exists within the already authorized scope."""
+
+
+class MarketLimit(RuntimeError):
+    """The read exceeds an admission, working-set or page limit."""
+
+
+class CancelledRead(RuntimeError):
+    """The requesting client is no longer waiting for this result."""
+
+
+class NoNextQuote(RuntimeError):
+    """The authorized query has no position strictly after the cursor."""

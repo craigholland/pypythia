@@ -7,7 +7,13 @@ from threading import Lock
 from typing import Never
 from uuid import UUID, uuid4, uuid5
 
-from backend.domain.errors import ExposureFailure, ReadDenied, StaleRead, UnknownDataset
+from backend.domain.errors import (
+    ExposureFailure,
+    MarketLimit,
+    ReadDenied,
+    StaleRead,
+    UnknownDataset,
+)
 from backend.domain.exposure import AccessEvent, Period, Reason
 from backend.domain.market_access import (
     Development,
@@ -17,6 +23,7 @@ from backend.domain.market_access import (
     Selection,
     identifier,
 )
+from backend.domain.market_replay import Offer
 from backend.domain.market_time import AVAILABILITY_RULE, FxCalendar
 from backend.research_engine.exposure import Exposure
 
@@ -52,6 +59,17 @@ class _Snapshot:
     complete: bool = False
 
 
+@dataclass
+class _Catalog:
+    """Keep the immutable price-free selection even if a new version appears."""
+
+    policy: ReadPolicy
+    limit: int
+    offers: tuple[Offer, ...]
+    identity: str = field(default_factory=lambda: uuid4().hex)
+    tokens: list[bytes] = field(default_factory=lambda: [b""])
+
+
 class MarketAccess:
     """Serve one authenticated principal on one launch using an independent local policy."""
 
@@ -61,7 +79,7 @@ class MarketAccess:
         launch: str,
         calendar: FxCalendar,
         policy: Callable[[], ReadPolicy | None],
-        resolve: Callable[[str, str], Development | None],
+        resolve: Callable[[str, str, Callable[[], None] | None], Development | None],
         evidence: Exposure,
         now_us: Callable[[], int],
         observed_us: Callable[[UUID], int | None],
@@ -80,7 +98,50 @@ class MarketAccess:
         self._refusals = Lock()
         self._guard = Lock()
         self._reads: OrderedDict[str, _Snapshot] = OrderedDict()
+        self._catalogs: OrderedDict[str, _Catalog] = OrderedDict()
         self._attempts: OrderedDict[UUID, AccessEvent] = OrderedDict()
+
+    def catalog(
+        self,
+        request_id: str,
+        limit: int,
+        token: bytes,
+        load: Callable[[ReadPolicy, Callable[[], None]], tuple[Offer, ...]],
+        check: Callable[[], None],
+    ) -> tuple[str, Page[tuple[Offer, ...]]]:
+        """Authorize the list independently, pin order once and validate every continuation."""
+        approval = self.policy()
+        if not approval:
+            raise ReadDenied
+        with self._guard:
+            existing = self._catalogs.get(request_id)
+            if request_id in self._reads or (existing is None and token):
+                raise StaleRead
+        if existing is None:
+            offers = load(approval, check)
+            if len(offers) > min(1024, 256 * limit):
+                raise MarketLimit
+            existing = _Catalog(approval, limit, offers)
+        check()
+        if self.policy() != approval:
+            raise StaleRead
+        with self._guard:
+            if request_id in self._reads:
+                raise StaleRead
+            state = self._catalogs.setdefault(request_id, existing)
+            if len(self._catalogs) > 16:
+                self._catalogs.popitem(last=False)
+            if state.policy != approval or state.limit != limit or token not in state.tokens:
+                raise StaleRead
+            index = state.tokens.index(token)
+            start = index * limit
+            more = start + limit < len(state.offers)
+            if more and index + 1 == len(state.tokens):
+                state.tokens.append(uuid4().bytes)
+            data = Slice(state.offers[start : start + limit], more=more)
+            return approval.revision, Page(
+                data, state.identity, state.tokens[index + 1] if more else b""
+            )
 
     def _deny(self, query: Selection, span: Period, reason: Reason, revision: str) -> Never:
         """Persist only a refusal. An unavailable local writer cannot change the outcome."""
@@ -110,7 +171,9 @@ class MarketAccess:
                 raise ReadDenied from None
         raise ReadDenied
 
-    def _permit(self, query: Selection, continuation: bytes) -> Permit:
+    def _permit(
+        self, query: Selection, continuation: bytes, check: Callable[[], None] | None
+    ) -> Permit:
         """Check the shared split before disclosing version existence or retry state."""
         try:
             span = query.contributions(self.calendar)
@@ -129,6 +192,8 @@ class MarketAccess:
             raise StaleRead
         # Scope precedes retry conflicts. Conflicts precede version discovery.
         with self._guard:
+            if query.request_id in self._catalogs:
+                raise StaleRead
             prior = self._reads.get(query.request_id)
             if prior is None:
                 if continuation:
@@ -136,9 +201,18 @@ class MarketAccess:
             elif prior.permit.selection != query or continuation not in prior.tokens:
                 raise StaleRead
         try:
-            dataset = self.resolve(query.version, query.instrument)
+            dataset = self.resolve(query.version, query.instrument, check)
+            # The catalog round trip may have blocked while approval was withdrawn.
+            after = self.policy()
         except OSError, ValueError, ExposureFailure:
             self._deny(query, span, Reason.UNKNOWN, current.revision)
+        if after is None:
+            self._deny(query, span, Reason.UNKNOWN, current.revision)
+        if after != current:
+            reason = after.refusal(span)
+            if reason is not None:
+                self._deny(query, span, reason, after.revision)
+            raise StaleRead
         if dataset is None:
             raise UnknownDataset
         if dataset != Development(
@@ -161,6 +235,7 @@ class MarketAccess:
         fetch: Callable[[Permit, int], Slice[T]],
         *,
         supporting_ranges: Callable[[Selection], Iterable[Period]] | None = None,
+        check: Callable[[], None] | None = None,
     ) -> Page[T]:
         """Check the full contribution before resolving the token, and recheck before delivery.
 
@@ -174,8 +249,12 @@ class MarketAccess:
                 # A valid wire date need not fit the server calendar. Fail closed
                 # on every unresolved support range, including adapter faults.
                 self._deny(query, query.period, Reason.UNKNOWN, query.revision)
-        permit = self._permit(query, continuation)
+        permit = self._permit(query, continuation, check)
+        if check:
+            check()
         with self._guard:
+            if query.request_id in self._catalogs:
+                raise StaleRead
             state = self._reads.get(query.request_id)
             if state is None:
                 if continuation:
@@ -192,8 +271,12 @@ class MarketAccess:
             data = fetch(permit, index)
         except OSError, ReadDenied:
             self._deny(query, permit.contributing, Reason.UNKNOWN, permit.dataset.revision)
-        if self._permit(query, continuation) != permit:
+        if check:
+            check()
+        if self._permit(query, continuation, check) != permit:
             raise StaleRead
+        if check:
+            check()
         if query.advance:
             if (
                 data.cursor is None

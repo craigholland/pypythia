@@ -1,9 +1,9 @@
 # Market read clients
 
 The [1.1.0 service contract](https://github.com/craigholland/pypythia-grpc/blob/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/docs/market.md)
-defines the optional `pythia.v1.MarketData` service. This checkout supplies
-bindings and client validation. Its backend does not advertise or implement
-the service yet. The authenticated platform connection, runtime events and
+defines the optional `pythia.v1.MarketData` service. The [backend reader](market-reader.md)
+advertises it for a launch with an explicit local approval.
+The authenticated platform connection, runtime events and
 diagnostics work independently of it. The six chart positions remain
 placeholders and the workspace can still remember the selected timeframe.
 

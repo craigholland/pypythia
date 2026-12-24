@@ -4,6 +4,10 @@ PyPythia is a local Windows research application. This development build exercis
 runtime with a fixed dataset of 65,536 integers. The desktop and CLI connect to the same
 backend. You can run the entire CPU path from this checkout alone.
 
+An optional [market reader](docs/market-reader.md) serves authorized synthetic
+market snapshots on that same backend. The desktop Markets controls and
+operator archive import are still pending.
+
 ## Local build and verification
 
 Use a short local path, Windows 11 x64, PowerShell 7.4+, CPython 3.15 x64, uv, Node 24

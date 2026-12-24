@@ -1,14 +1,29 @@
 """Compute the complete scope of one window read without consulting a dataset."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from backend.domain.errors import CancelledRead
 from backend.domain.exposure import INSTRUMENTS, Period, Reason
 from backend.domain.market_time import FxCalendar, Timeframe
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _US = timedelta(microseconds=1)
 type Position = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class ReadControl:
+    """Check progress and interrupt blocking reads on this call's termination."""
+
+    active: Callable[[], bool]
+    on_finish: Callable[[Callable[[], None]], bool]
+
+    def __call__(self) -> None:
+        """Stop the read when its caller is no longer waiting."""
+        if not self.active():
+            raise CancelledRead
 
 
 def identifier(value: str) -> bool:
@@ -102,7 +117,7 @@ class Selection:
             ):
                 raise ValueError("Invalid market position")
 
-    def contributions(self, calendar: FxCalendar) -> Period:
+    def intervals(self, calendar: FxCalendar) -> Period:
         """Bound every intersecting full bar, including unfinished bars and weekly edges.
 
         Interior bars cannot extend beyond the hull. A closed-market endpoint
@@ -118,6 +133,12 @@ class Selection:
                     if interval:
                         start = min(start, (interval.start - _EPOCH) // _US)
                         end = max(end, (interval.end - _EPOCH) // _US)
+        return Period(start, end)
+
+    def contributions(self, calendar: FxCalendar) -> Period:
+        """Check the cursor as well as the full intervals that a reader may need."""
+        span = self.intervals(calendar)
+        start, end = span.start_us, span.end_us
         if self.cursor is not None:
             at = self.cursor[0]
             start = min(start, at)

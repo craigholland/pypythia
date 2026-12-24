@@ -2,8 +2,9 @@
 
 The internal `backend.market_publication.publish` operation accepts a
 `Publication`, a pinned FX calendar and a stream of [validated months](histdata.md).
-Use only synthetic fixtures. Real archive ingestion and the public reader
-have separate acceptance checks. There is no operator import command here.
+Use only synthetic fixtures. The [backend reader](market-reader.md) resolves
+registered versions under a separate local approval. Real archive ingestion
+still requires acceptance. There is no operator import command here.
 
 ## Inputs and identity
 
