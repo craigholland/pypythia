@@ -51,6 +51,11 @@ def pgctl(action):
     """Start or stop the configured cluster and wait for pg_ctl to confirm completion."""
     cfg = read("settings.json")
     storage = Storage.configured(cfg)
+    _control(action, storage, cfg)
+
+
+def _control(action: str, storage: Storage, cfg: dict) -> None:
+    """Address only the expected, marked cluster using the selected PostgreSQL tools."""
     if (storage.data / "pythia.id").read_text() != cfg["cluster_id"]:
         raise ValueError("Wrong cluster")
     exe = Path(cfg["bin"]) / "pg_ctl.exe"
@@ -74,6 +79,17 @@ def pgctl(action):
     print(f"pg_ctl {action} completed. See pgctl.log and postgres.log.")
 
 
+def stop_failed(storage: Storage, cfg: dict, error: BaseException) -> None:
+    """Stop a partial launch using the original locations, preserving the first error."""
+    try:
+        if (storage.data / "postmaster.pid").exists():
+            _control("stop", storage, cfg)
+    except Exception as failure:
+        error.add_note(
+            f"Inspect the failed installation. PostgreSQL stop failed ({type(failure).__name__})."
+        )
+
+
 def provision(
     storage: Storage, source: dict | None = None, *, restored: dict[str, bytes] | None = None
 ):
@@ -95,22 +111,20 @@ def provision(
         for sock in [a, b, c]:
             sock.bind(("127.0.0.1", 0))
         db, api, ext = [sock.getsockname()[1] for sock in [a, b, c]]
-    write(
-        "settings.json",
-        {
-            "workers": 1,
-            "runtime_id": cluster_id,
-            **(source or {}),
-            "database": schema.DATABASE,
-            "phase": "building",
-            "bin": str(directory),
-            "roots": storage.settings(),
-            "cluster_id": cluster_id,
-            "port": api,
-            "pgport": db,
-            "extport": ext,
-        },
-    )
+    configured = {
+        "workers": 1,
+        "runtime_id": cluster_id,
+        **(source or {}),
+        "database": schema.DATABASE,
+        "phase": "building",
+        "bin": str(directory),
+        "roots": storage.settings(),
+        "cluster_id": cluster_id,
+        "port": api,
+        "pgport": db,
+        "extport": ext,
+    }
+    write("settings.json", configured)
     subprocess.run(
         [
             directory / "initdb.exe",
@@ -132,8 +146,8 @@ def provision(
         f.write(
             f"\nlisten_addresses='127.0.0.1'\nport={db}\nshared_buffers='32MB'\nmax_connections=15\nfsync=on\nsynchronous_commit=on\n"
         )
-    pgctl("start")
     try:
+        pgctl("start")
         setup_database(db)
         if source is None:
             version = fixture.publish(storage.datasets)
@@ -142,9 +156,10 @@ def provision(
                 conn.execute("ALTER ROLE pythia_app LOGIN")
             write("settings.json", read("settings.json") | {"phase": "active"})
             print(version)
-    except BaseException:
-        pgctl("stop")
+    except BaseException as error:
+        stop_failed(storage, configured, error)
         raise
+    return configured
 
 
 def setup_database(db: int):

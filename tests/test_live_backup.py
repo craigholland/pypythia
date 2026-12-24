@@ -12,7 +12,7 @@ from test_live import cleanup, cli
 from test_live_storage import DB, manage
 
 from backend import backup as recovery
-from backend.adapters import backup_files, exposure, exposure_mirror, maintenance, runtime
+from backend.adapters import backup_files, database, exposure, exposure_mirror, maintenance, runtime
 from backend.adapters.exposure_mirror import Mirror
 from backend.adapters.paths import Storage
 from backend.domain.errors import ExposureFailure
@@ -242,3 +242,69 @@ def test_changed_source_or_unrecognized_database_is_not_published(media, tmp_pat
         assert all(p.name.startswith(".partial-") for p in (media / "Sets").iterdir())
     finally:
         cleanup(source, DB)
+
+
+@pytest.mark.parametrize("fault", ["startup", "settings", "credential", "request"])
+def test_failed_restore_never_leaves_a_running_or_changed_target(
+    media, tmp_path, monkeypatch, fault
+):
+    source = tmp_path / "source" / "Runtime"
+    try:
+        manage("init")
+        maintain(media)
+        identity = recovery.backup()
+    finally:
+        cleanup(source, DB)
+    target = tmp_path / "trial" / "Runtime"
+    select(monkeypatch, target)
+    marker = target.parent / "PostgreSQL" / "Data" / "postmaster.pid"
+    original = database.pgctl
+    failure = TimeoutError("lost PostgreSQL startup acknowledgment")
+
+    def lose_start(action):
+        original(action)
+        if action == "start":
+            assert marker.exists()
+            raise failure
+
+    merge = Mirror.merge
+
+    def change(self, *args):
+        result = merge(self, *args)
+        if fault == "credential":
+            (target / "Credentials" / "token").write_text("a" * 64)
+        elif fault == "settings":
+            runtime.write("settings.json", runtime.read("settings.json") | {"workers": 17})
+        else:
+            (target / "Requests" / "request-new.json").write_text(
+                json.dumps(
+                    {
+                        "dataset": runtime.read("active.json")["version"],
+                        "executor": "cpu",
+                        "submission_id": str(uuid4()),
+                    }
+                )
+            )
+        return result
+
+    try:
+        with monkeypatch.context() as patch:
+            if fault == "startup":
+                patch.setattr(database, "pgctl", lose_start)
+                with pytest.raises(TimeoutError) as lost:
+                    recovery.restore(media, identity, (Period(120, 220),))
+                assert lost.value is failure
+            else:
+                patch.setattr(Mirror, "merge", change)
+                with pytest.raises(ValueError, match="changed"):
+                    recovery.restore(media, identity, (Period(120, 220),))
+        assert not marker.exists()
+        assert runtime.read("settings.json")["phase"] == "building"
+        if fault != "startup":
+            manage("start")
+            with maintenance.administrator() as db:
+                assert db.execute(
+                    "SELECT rolcanlogin FROM pg_roles WHERE rolname='pythia_app'"
+                ).fetchone() == (False,)
+    finally:
+        cleanup(target, DB)

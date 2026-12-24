@@ -12,12 +12,12 @@ import psycopg
 from backend.adapters import backup_files as files
 from backend.adapters import backup_tables as tables
 from backend.adapters import exposure, maintenance, runtime, schema, snapshot
-from backend.adapters.database import pgctl, protect, provision
+from backend.adapters.database import protect, provision, stop_failed
 from backend.adapters.exposure_mirror import Mirror
 from backend.adapters.exposure_volume import independent
 from backend.adapters.paths import Storage, runtime_root
 from backend.domain.errors import ExposureFailure
-from backend.domain.exposure import AccessEvent, Checkpoint, Period, Reason
+from backend.domain.exposure import AccessEvent, AccessHistory, Checkpoint, Period, Reason
 from backend.research_engine.exposure import Exposure
 
 
@@ -159,6 +159,31 @@ def _uncertain(record: dict, periods: tuple[Period, ...]) -> tuple[AccessEvent, 
     )
 
 
+def _enable(target: Storage, staged: dict, record: dict, merged: AccessHistory) -> None:
+    """Recheck all durable state after slow independent I/O and enable only that exact target."""
+    if runtime.read("settings.json") != staged:
+        raise ValueError("Staged settings changed during recovery")
+    with tables.locked() as db:
+        tables.require_disabled(db)
+        latest = tables.RecoveryStore().snapshot()
+        if (
+            snapshot.inventory(target, db) != record["inventory"]
+            or latest.checkpoint != merged.checkpoint
+            or set(latest.events) != set(merged.events)
+            or runtime.read("state.json") != record["inventory"]["state"]
+            or files.credentials(target.runtime) != record["credentials"]
+            or runtime.read("settings.json") != staged
+        ):
+            raise ValueError("Staged installation changed during recovery")
+        db.execute("ALTER ROLE pythia_app LOGIN")
+    try:
+        runtime.write("settings.json", staged | {"phase": "active"})
+    except BaseException:
+        with maintenance.administrator() as db:
+            db.execute("ALTER ROLE pythia_app NOLOGIN")
+        raise
+
+
 def restore(
     root: Path,
     identity: str,
@@ -187,7 +212,7 @@ def restore(
     target = _targets(postgresql, datasets)
     record = _load(root, identity, target)
     uncertain = _uncertain(record, periods)
-    provision(target, record["settings"], restored=files.unpack(record))
+    staged = provision(target, record["settings"], restored=files.unpack(record))
     try:
         with maintenance.exclusive(target.runtime):
             _import(root / "Sets" / identity, record, target)
@@ -195,24 +220,10 @@ def restore(
             if local.snapshot().checkpoint != Checkpoint(**record["checkpoint"]):
                 raise ExposureFailure("Restored checkpoint differs from backup")
             service = Exposure(local, _mirror(record["settings"], target))
-            service.restore(uncertain, survivor=None)
-            with maintenance.administrator() as db:
-                tables.require_disabled(db)
-                db.execute("ALTER ROLE pythia_app LOGIN")
-                try:
-                    runtime.write(
-                        "settings.json", runtime.read("settings.json") | {"phase": "active"}
-                    )
-                except BaseException:
-                    db.execute("ALTER ROLE pythia_app NOLOGIN")
-                    raise
+            merged = service.restore(uncertain, survivor=None)
+            _enable(target, staged, record, merged)
     except BaseException as error:
-        try:
-            pgctl("stop")
-        except Exception as stop:
-            error.add_note(
-                f"Inspect the failed target before retry. PostgreSQL stop failed: {type(stop).__name__}"
-            )
+        stop_failed(target, staged, error)
         raise
     states = list(record["inventory"]["requests"].values())
     return {key: states.count(key) for key in ("pending", "committed")}

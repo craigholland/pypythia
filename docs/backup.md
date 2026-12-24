@@ -76,7 +76,10 @@ The restore verifies the seal, complete file inventory and volume before
 initializing. A new loopback cluster receives fresh ports and cluster ID.
 The runtime ID, owner bindings, selected credentials and settings survive.
 The restore recreates tables from installed code and verifies bytes, manifests,
-request identity, ownership and receipt contents before enabling login.
+request identity, ownership and receipt contents. It rechecks the staged
+installation after reconciliation and before enabling login. If database
+startup loses its acknowledgment, cleanup checks the new cluster marker
+and attempts to stop only that cluster. Inspect any stop failure before retry.
 External executables named by configuration must be available separately.
 Old process handles, PIDs, locks, readiness, launch and restart intents are
 excluded. Historical receipt and journal fields remain historical.
