@@ -85,8 +85,7 @@ Also record missed and late actions, completed jobs, health call latency
 and its WebView descendants just after warm-up and after replay. The two
 memory samples establish neither peak usage nor a long-term leak.
 
-Agree release limits with the Owner after this rehearsal. For the later
-release check, independently verify the published version and manifest
+For the release check, independently verify the published version and manifest
 first. Select representative approved development weeks with room for the
 whole contributing intervals. Repeat the same window sizes, clocks, relative
 offsets, seeks, warm-up, 100 ordered steps and side changes. Check actual
@@ -94,3 +93,28 @@ positions against independently decoded eligible observations instead of
 the synthetic sequence formula. Record density, ties, known gaps and any
 workload differences privately. The synthetic driver accepts no real source
 path. Keep the real check separate. A missed agreed limit blocks release.
+
+## Approved 0.4.0 limits
+
+Score each visible window separately for each development slice. Keep the
+two windows running together throughout the measured workload. Record
+the three seek positions separately and score all 30 seeks together.
+
+| Metric | Limit |
+| --- | --- |
+| Cold six-chart read | At most 1,000 ms |
+| Seek and replay, each | Median at most 300 ms and p95 at most 500 ms |
+| Ordered replay | At least 3 steps per second per window |
+| Missed inputs or skipped quotes | Zero |
+| Authenticated health across the run | p95 at most 250 ms |
+| Combined private memory growth after warm-up | At most 128 MiB |
+
+Divide 100 by elapsed replay seconds to measure sustained speed. Report
+lateness against the scheduled 10 Hz cadence separately. Keep every
+attempt and explain any invalid run before repeating it.
+
+When investigating a slow read, separate catalog lookup, advancing to the
+next eligible quote, completed bars and developing candles. Check equal
+timestamps and reversed source order. Repeat with a range starting inside
+an hour and spanning a session boundary. Compare all six clocks against
+the unfiltered tick reference, including spreads, gaps and availability.

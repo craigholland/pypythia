@@ -1,6 +1,7 @@
 """Differential checks for the authorized Arrow projection against every source tick."""
 
 from dataclasses import replace
+from datetime import datetime
 from random import Random
 
 import pyarrow as pa
@@ -11,7 +12,7 @@ from test_market_reader import run, tick, view
 from backend.adapters.market_projection import contributions
 from backend.domain.errors import ReadDenied
 from backend.domain.exposure import Period
-from backend.domain.market_time import Timeframe
+from backend.domain.market_time import Timeframe, micros
 
 MINUTE = 60_000_000
 
@@ -84,6 +85,34 @@ def test_same_second_extrema_and_exact_repeats_across_unordered_batches():
         actual = run(replace(data, projection=reduced), selection)
         assert actual == run(data, selection)
         assert all(s.rows[0].count == n + 1 for s in actual[1])
+
+
+@pytest.mark.parametrize("week", ["2024-03-10T21:00:00Z", "2024-11-03T22:00:00Z"])
+def test_earlier_hours_preserve_every_visible_clock_across_sessions(week):
+    start = micros(datetime.fromisoformat(week))
+    rng = Random(90)
+    rows = []
+    for minute in range(0, 55 * 60):
+        bid = rng.randrange(100, 200)
+        rows.append(tick(start + minute * MINUTE, minute, bid, bid + rng.randrange(10)))
+    rng.shuffle(rows)
+    raw = view(rows)
+    blocks = [batch(rows[i : i + 1703]) for i in range(0, len(rows), 1703)]
+    for offset in (24 * HOUR, 28 * HOUR + 17 * MINUTE + 1, 53 * HOUR + 59 * MINUTE):
+        left = start + offset
+        window = Period(left, left + HOUR)
+
+        def projected(span, cursor, window=window):
+            for b in blocks:
+                yield from contributions(b, span, window, cursor)
+
+        for cutoff in (left, left + 4 * MINUTE, left + HOUR - 1):
+            query = replace(
+                REQUEST, period=window, clocks=tuple(Timeframe), cursor=(cutoff, 2**64 - 1)
+            )
+            assert run(replace(raw, projection=projected), query) == run(raw, query)
+        retained = list(projected(query.intervals(CALENDAR), query.cursor))
+        assert len(retained) < len(rows) // 2
 
 
 def test_historical_points_and_invalid_columns():

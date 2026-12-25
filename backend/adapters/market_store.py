@@ -443,9 +443,19 @@ class _Partitions:
             raise ReadDenied from None
 
     def _rows(self, kind: str, span: Period, cursor: Position | None) -> Iterator[dict]:
-        """Preserve raw source order for stepping, inspection and stored candles."""
+        """Filter verified batches before creating Python rows, preserving physical order."""
         for batch in self._batches(kind, span, cursor):
-            yield from batch.to_pylist()
+            if kind == "ticks":
+                start = end = batch.column("available_us")
+            else:
+                start, end = batch.column("start_us"), batch.column("end_us")
+            if start.null_count or end.null_count:
+                raise ReadDenied
+            right = end.to_numpy()
+            keep = right >= span.start_us if kind == "ticks" else right > span.start_us
+            keep &= start.to_numpy() < span.end_us
+            if keep.any():
+                yield from batch.filter(pa.array(keep)).to_pylist()
 
     def projection(self, span: Period, cursor: Position) -> Iterator[Contribution]:
         """Reduce only eligible observations within the existing permit and read budget."""

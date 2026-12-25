@@ -11,6 +11,7 @@ from backend.domain.market_access import Position
 from backend.domain.market_replay import Contribution
 
 _FIVE_MINUTES = 300_000_000
+_HOUR = 12 * _FIVE_MINUTES
 
 
 def contributions(
@@ -37,6 +38,11 @@ def contributions(
     times = at[indices]
     inside = (times >= visible.start_us) & (times < visible.end_us)
     bucket = times // _FIVE_MINUTES
+    # Before the first visible UTC hour, no five- or fifteen-minute candle
+    # intersects the request. All longer FX clocks and session edges fall on
+    # whole hours for post-epoch New York. Keep the full first hour at 5m.
+    earlier = (times >= 0) & (times < visible.start_us // _HOUR * _HOUR)
+    bucket[earlier] = bucket[earlier] // 12 * 12
     cuts = np.flatnonzero((bucket[1:] != bucket[:-1]) | (inside[1:] != inside[:-1])) + 1
     start = 0
     for end in [*cuts.tolist(), len(indices)]:
