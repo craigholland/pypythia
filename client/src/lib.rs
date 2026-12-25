@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod decimal;
 pub mod events;
+pub mod market;
 
 mod wire {
     tonic::include_proto!("pythia.v1");
@@ -228,7 +229,7 @@ fn authenticated<T>(dir: &Path, message: T) -> Result<tonic::Request<T>> {
     Ok(req)
 }
 
-async fn connect(dir: &Path) -> Result<PlatformClient<Channel>> {
+async fn connect(dir: &Path) -> Result<Channel> {
     let cfg = load(&dir.join("Config/settings.json"))?;
     let tls = ClientTlsConfig::new().ca_certificate(Certificate::from_pem(fs::read(
         dir.join("Credentials/tls.pem"),
@@ -239,7 +240,7 @@ async fn connect(dir: &Path) -> Result<PlatformClient<Channel>> {
         .timeout(Duration::from_secs(30))
         .connect()
         .await?;
-    Ok(PlatformClient::new(channel))
+    Ok(channel)
 }
 
 fn conflict(health: &wire::Health, configured: &str, launch: &str) -> Option<&'static str> {
@@ -267,7 +268,12 @@ fn for_launch<T>(dir: &Path, message: T, launch: &str) -> Result<tonic::Request<
 }
 
 async fn probe(dir: &Path) -> Result<(PlatformClient<Channel>, wire::Health)> {
-    let mut client = connect(dir).await?;
+    let channel = connect(dir).await?;
+    observe(dir, channel).await
+}
+
+async fn observe(dir: &Path, channel: Channel) -> Result<(PlatformClient<Channel>, wire::Health)> {
+    let mut client = PlatformClient::new(channel);
     let health = client
         .get_health(authenticated(dir, Empty {})?)
         .await?

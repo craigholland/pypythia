@@ -31,10 +31,59 @@ INNER = {
 }
 
 
-def forbidden(layer, name):
+def forbidden(layer, name, module):
     root = name.split(".")[0]
     if root == "pythia_core":
         return True
+    if module == "backend.market_data.exclusions" and name in {
+        "collections.abc.Iterable",
+        "collections.abc.Sequence",
+        "dataclasses.dataclass",
+        "datetime.datetime",
+        "datetime.timedelta",
+        "decimal.Decimal",
+        "backend.domain.errors.InvalidReview",
+        "backend.domain.market_quotes.NONPOSITIVE_SECONDS",
+        "backend.domain.market_quotes.RangeExclusion",
+        "backend.domain.market_quotes.SecondExclusion",
+        "backend.domain.market_time.SourceClock",
+        "backend.domain.market_time.micros",
+    }:
+        return False
+    if (
+        module in {"backend.market_data.histdata", "backend.market_data.corrections"}
+        and name == "backend.domain.errors.InvalidReview"
+    ):
+        return False
+    if module == "backend.market_data.corrections" and name in {
+        "collections.abc.Iterable",
+        "collections.abc.Sequence",
+        "csv",
+        "urllib.parse.urlsplit",
+        "dataclasses.dataclass",
+        "datetime.datetime",
+        "datetime.timedelta",
+        "decimal.Decimal",
+        "backend.domain.market_time.SOURCE_ZONE",
+        "backend.domain.market_quotes.SideOrder",
+        "backend.domain.market_quotes.SideSwitch",
+    }:
+        return False
+    if module == "backend.market_data.histdata" and (
+        name.startswith(("backend.domain.market_quotes.", "backend.domain.market_time."))
+        or name
+        in {
+            "collections.abc.Iterator",
+            "dataclasses.dataclass",
+            "dataclasses.field",
+            "datetime.datetime",
+            "datetime.timedelta",
+            "decimal.Decimal",
+            "zipfile",
+            "zlib",
+        }
+    ):
+        return False
     if root == "backend":
         target = ".".join(name.split(".")[:2])
         if layer in INNER:
@@ -55,6 +104,15 @@ def forbidden(layer, name):
     if layer == "backend.api.platform" and root in {"psycopg", "psycopg2"}:
         return True
     if layer in INNER:
+        if layer == "backend.domain" and root == "datetime":
+            # Pure date arithmetic only. The adapter supplies the actual zone rules.
+            return name not in {
+                "datetime.UTC",
+                "datetime.datetime",
+                "datetime.timedelta",
+                "datetime.timezone",
+                "datetime.tzinfo",
+            }
         if root == "concurrent":
             return name != "concurrent.futures.Future"
         return root not in INNER[layer]
@@ -84,7 +142,7 @@ def inspect_sources(sources):
                 base = node.module + "." if isinstance(node, ast.ImportFrom) else ""
                 for item in node.names:
                     aliases[item.asname or item.name] = item.name
-                    if production and forbidden(layer, base + item.name):
+                    if production and forbidden(layer, base + item.name, module):
                         violations.append((module, node.lineno, base + item.name))
             if production and isinstance(
                 node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
@@ -136,6 +194,8 @@ def test_research_imports():
         "from subprocess import Popen",
         "from os import spawnv",
         "from backend.adapters import ledger",
+        "from zoneinfo import ZoneInfo",
+        "import tzdata",
         "from ... import workers",
         "from ...adapters.runtime import connection",
         "from pythia_api.v1 import platform_pb2",
@@ -160,6 +220,18 @@ def test_detect_infrastructure(statement, layer):
         ("backend.api.platform", "from backend.adapters import ledger", "backend.adapters.ledger"),
         ("backend.adapters.helper", "import backend.api", "backend.api"),
         ("backend.workers", "import pythia_core", "pythia_core"),
+        ("backend.market_data.histdata", "import psycopg", "psycopg"),
+        (
+            "backend.market_data.histdata",
+            "import backend.adapters.runtime",
+            "backend.adapters.runtime",
+        ),
+        (
+            "backend.market_data.histdata",
+            "import backend.domain.diagnostic",
+            "backend.domain.diagnostic",
+        ),
+        ("backend.market_data.fixture", "import zipfile", "zipfile"),
         (
             "backend.domain",
             "from backend.research_engine import engine",

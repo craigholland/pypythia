@@ -6,12 +6,12 @@ import os
 import win32api
 import win32job
 
-from backend.adapters.paths import control
+from backend.adapters.paths import runtime_root
 
 
-def take_lock(name):
+def take_lock(name, root=None):
     """Return an open lock handle for the caller to retain, or None on contention."""
-    f = control(name + ".lock").open("a+b")
+    f = ((root or runtime_root()) / "State" / (name + ".lock")).open("a+b")
     f.seek(0)
     try:
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)

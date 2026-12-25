@@ -20,14 +20,19 @@ pub fn deserialize<'de, D: Deserializer<'de>, T: FromStr + Display>(d: D) -> Res
 pub mod optional {
     use super::*;
 
-    pub fn serialize<S: Serializer>(value: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer, T: Display>(
+        value: &Option<T>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
         match value {
             Some(n) => s.collect_str(n),
             None => s.serialize_none(),
         }
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>, T: FromStr + Display>(
+        d: D,
+    ) -> Result<Option<T>, D::Error> {
         Option::<String>::deserialize(d)?
             .as_deref()
             .map(parse)

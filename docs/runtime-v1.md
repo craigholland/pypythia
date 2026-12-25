@@ -1,6 +1,6 @@
 # Runtime contracts for v1 clients
 
-The [platform schema](../contracts/proto/pythia_api/v1/platform.proto) adds three
+The [platform schema](https://github.com/craigholland/pypythia-grpc/blob/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/contracts/proto/pythia_api/v1/platform.proto) adds three
 independent capabilities to Health. Both GetHealth and SetGpu return the same
 shape. Existing field numbers and the API major stay fixed. Hosts advertise a capability only once they implement it.
 An older host omits these messages and can return UNIMPLEMENTED for a new RPC.
@@ -37,7 +37,7 @@ provider names. Preserve the diagnostic feature. Project actual CPU PIDs,
 GPU readiness and intent, provider readiness and reduced capacity truthfully.
 A legacy action cannot be advertised for an unavailable type.
 
-The [mixed example](../contracts/fixtures/health-mixed.json) is a synthetic
+The [mixed example](https://github.com/craigholland/pypythia-grpc/blob/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/contracts/fixtures/health-mixed.json) is a synthetic
 Health reply shared by Python, Rust and desktop tests. One CPU sibling can
 serve work and one unfamiliar type is cooling down. The old decoder still
 offers the working CPU and GPU. The new reader reports both incidents.
@@ -150,7 +150,7 @@ The RPC reads only. It neither acknowledges events nor changes the journal.
 `pythia_client::events::read(limit, after)` returns a validated batch.
 `pythia events [LIMIT [GENERATION SEQUENCE]]` prints one batch with
 `events`, `next`, `has_more`, numeric `gap` and `history_incomplete`.
-The default limit is 64. See the [page fixture](../contracts/fixtures/runtime-events.json)
+The default limit is 64. See the [page fixture](https://github.com/craigholland/pypythia-grpc/blob/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/contracts/fixtures/runtime-events.json)
 for two equal-time observations above the JavaScript safe integer range.
 
 | Gap | Consumer action |

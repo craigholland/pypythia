@@ -1,11 +1,14 @@
 {
   "name": "pypythia-desktop",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "contracts": "..\\.venv\\Scripts\\python.exe -I -B ..\\tools\\contracts.py",
+    "prebuild": "npm run contracts",
     "build": "tsc --noEmit && vite build",
+    "pretest": "npm run contracts",
     "test": "vitest run",
     "lint": "eslint src",
     "format": "prettier --write src"
@@ -19,6 +22,7 @@
     "@grafloria/renderer": "^0.7.0",
     "@grafloria/element": "^0.8.0",
     "@tauri-apps/api": "^2.9.0",
+    "lightweight-charts": "5.4.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

@@ -8,11 +8,12 @@ import threading
 import time
 from contextlib import closing
 from dataclasses import asdict
+from datetime import UTC, datetime
 
-from backend.adapters import paths
+from backend.adapters import loopback, paths
 from backend.adapters.journal import Journal, Writer, observed
 from backend.adapters.native import take_lock
-from backend.adapters.runtime import HERE, event, read, write
+from backend.adapters.runtime import HERE, event, read, require_active, write
 from backend.domain.history import Transition
 
 ACTIVE = ("starting", "running", "recovering")
@@ -28,12 +29,40 @@ def state():
 
 
 def action(launch: str):
-    """Return only operator intent addressed to this launch, ignoring stale commands."""
+    """Return only intent addressed to this launch, ignoring stale commands."""
     if paths.control("intent.json").exists():
         intent = read("intent.json")
         if intent["launch"] == launch:
             return intent["action"]
     return None
+
+
+def utc_now() -> datetime:
+    """Read wall time for X.509 validity, independently of monotonic process deadlines."""
+    return datetime.now(UTC)
+
+
+def intent_lock():
+    """Serialize short command and launch handoffs, never a child shutdown or key generation."""
+    for _ in range(200):
+        if lock := take_lock("intent"):
+            return lock
+        time.sleep(0.01)
+    raise SystemExit("Lifecycle intent busy. Refresh status and retry.")
+
+
+def request(launch: str, command: str) -> None:
+    """Publish only for the observed launch. Renewal always yields to operator intent."""
+    guard = take_lock("intent") if command == "renew" else intent_lock()
+    if guard is None:
+        return  # An operator has the lock. Recheck on the next supervisor poll.
+    with guard:
+        if state().get("launch") != launch:
+            raise SystemExit("Lifecycle changed. Refresh status.")
+        pending = action(launch)
+        if pending == "stop" or (pending and command == "renew"):
+            return
+        write("intent.json", {"launch": launch, "action": command})
 
 
 class Recorder:
@@ -119,6 +148,7 @@ def supervise(explicit, expected_launch=None):
     lock = take_lock("supervisor")
     if not lock:
         return
+    require_active(read("settings.json"))
     previous = state()
     if expected_launch is not None and previous.get("launch", "") != expected_launch:
         return  # Delayed start command from before a subsequent operator stop.
@@ -131,9 +161,28 @@ def supervise(explicit, expected_launch=None):
 def run_launches(recorder: Recorder, failures: list[float]):
     """Own successive launch attempts until a confirmed stop or permanent failure."""
     record = recorder.record
+    launch = ""
     while True:
-        launch = secrets.token_hex(16)
-        record("starting", launch, failures=failures)
+        with intent_lock():
+            if launch and action(launch) == "stop":
+                record("stopped", launch, failures=failures)
+                return
+            launch = secrets.token_hex(16)
+            record("starting", launch, failures=failures)
+        try:
+            backend = take_lock("backend")
+            if not backend:
+                raise ValueError("Backend still active")
+            with backend:
+                renew_at = loopback.prepare(utc_now())
+        except Exception:
+            # Never forward certificate parsing diagnostics to the client or logs.
+            reason = "Cannot prepare loopback TLS. Check locks, credentials and clock, then reset and start."
+            record("failed", launch, reason=reason, failures=failures)
+            return
+        if action(launch) == "stop":
+            record("stopped", launch, failures=failures)
+            return
         try:
             proc = sp.Popen(
                 [sys.executable, "-B", "-m", "backend.server"],
@@ -146,9 +195,9 @@ def run_launches(recorder: Recorder, failures: list[float]):
         except OSError as exc:
             code, detail = 78, f"Backend launch failed: {exc}"
         else:
-            code, detail = watch(proc, launch, failures, recorder)
+            code, detail = watch(proc, launch, failures, recorder, renew_at)
         requested = action(launch)
-        if requested == "restart":
+        if requested in ("restart", "renew"):
             continue
         if requested == "stop":
             record("stopped", launch, failures=failures)
@@ -171,10 +220,11 @@ def run_launches(recorder: Recorder, failures: list[float]):
             return
 
 
-def watch(proc, launch, failures, recorder: Recorder):
+def watch(proc, launch, failures, recorder: Recorder, renew_at: datetime):
     """Track readiness and stop deadlines, returning the child exit code and failure detail."""
     start = time.monotonic()
     ready_at = deadline = None
+    retry_renewal = start
     timeout = False
     while proc.poll() is None:
         now = time.monotonic()
@@ -190,6 +240,12 @@ def watch(proc, launch, failures, recorder: Recorder):
             elif now - start >= READY_TIMEOUT:
                 timeout = True
                 terminate_backend(proc, launch)
+        elif now >= retry_renewal and utc_now() >= renew_at:
+            try:
+                request(launch, "renew")
+            except OSError:
+                # Keep supervising the existing launch during a transient write failure.
+                retry_renewal = now + 5
         elif failures and now - ready_at >= STABLE_SECONDS:
             # Only continuously ready time earns a fresh budget. Outages never do.
             failures.clear()
@@ -288,13 +344,14 @@ def control(cmd):
     if cmd in ("stop", "restart"):
         if status not in ACTIVE:
             raise SystemExit("No active backend")
-        write("intent.json", {"launch": current["launch"], "action": cmd})
+        request(current["launch"], cmd)
     elif cmd in ("start", "open"):
         if status == "failed":
             raise SystemExit(current["reason"])
         if cmd == "open" and status == "stopped":
             return
         if status in ("stopped", "new"):
+            require_active(read("settings.json"))
             with paths.log("backend.log").open("a") as log:
                 sp.Popen(
                     [

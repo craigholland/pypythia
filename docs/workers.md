@@ -73,8 +73,9 @@ generated interfaces and credential scopes.
 
 ## Worker protocol v1
 
-[worker.proto](../contracts/proto/pythia_api/v1/worker.proto) is the wire
-contract. Generate `pythia_api.v1.worker_pb2` with `tools/generate.py` or use
+[worker.proto](https://github.com/craigholland/pypythia-grpc/blob/833f6d3c927588ddff0ade8a2f3ba8940ec114d1/contracts/proto/pythia_api/v1/worker.proto) is the wire
+contract. Use `pythia_api.v1.worker_pb2` from the
+[verified wheel](../README.md#shared-contract-package) or use
 the schema with your own protobuf toolchain. Use binary stdin for `Command`
 and binary stdout for `Reply`. Write a four-byte unsigned little-endian
 length followed by exactly that many protobuf bytes (1–65,536). Flush every

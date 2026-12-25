@@ -4,8 +4,6 @@ CREATE TABLE diagnostics (
     dataset text NOT NULL,
     executor text NOT NULL,
     input_ref bytea NOT NULL DEFAULT '',
-    caller_scope text NOT NULL,
-    provider_id text,
     row_count bigint NOT NULL,
     checksum bigint NOT NULL,
     worker_pid integer NOT NULL,

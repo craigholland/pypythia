@@ -26,5 +26,6 @@ local/
 *.jsonl
 *.tsbuildinfo
 /pythia_api/
+/contracts/
 **/gen/schemas/
 **/probe_pb2*.py

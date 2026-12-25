@@ -76,8 +76,15 @@ health from current observations and retain committed versions across activation
 - Keep research policy free of Windows, RPC and database imports. Compose adapters
   in `backend/`. Keep credentials in the native layer. Both clients use the Rust
   client library. Never embed a second scheduler or compute trading results in UI code.
-- Change the versioned schema first. Preserve field numbers and wire compatibility.
-  Regenerate bindings locally. Commit manifests and locks together. Exclude generated
+- Change shared schemas in [pypythia-grpc](https://github.com/craigholland/pypythia-grpc)
+  first. Preserve field numbers, import paths and wire compatibility. Adopt only
+  an approved release. Verify its annotated commit and wheel SHA-256, then
+  update the exact version and URL in `pyproject.toml`, `uv.lock` and the
+  [release evidence](README.md#shared-contract-package) together. Derive the
+  file hashes in `tools/contract-release.json` from the verified wheel bytes
+  under `pythia_api/`, using paths relative to that directory. Check both a
+  clean release install and a fresh cache-only build. Report any behavior change.
+  Keep `contracts/` ignored. Do not regenerate Python bindings here. Exclude generated
   bindings, binaries, runtime files, local paths, planning material, real market data,
   secrets and proprietary details from code, logs, issues and PRs.
 - Keep compatibility checks in the shared Rust client before each mutation.

@@ -4,6 +4,13 @@ PyPythia is a local Windows research application. This development build exercis
 runtime with a fixed dataset of 65,536 integers. The desktop and CLI connect to the same
 backend. You can run the entire CPU path from this checkout alone.
 
+An optional [market reader](docs/market-reader.md) serves authorized synthetic
+market snapshots on that same backend. Use Overview for version and quality
+inspection and Markets to [seek, step or play](docs/market-client.md#replay-in-markets)
+one or six charts per window. The [market client guide](docs/market-client.md)
+also describes the matching read-only CLI commands. The operator archive
+import remains separate.
+
 ## Local build and verification
 
 Use a short local path, Windows 11 x64, PowerShell 7.4+, CPython 3.15 x64, uv, Node 24
@@ -15,10 +22,10 @@ uv 0.10.10 and Rust 1.93.0. Use a shell with no active virtual environment.
 pwsh -NoProfile -File .\tools\check.ps1
 ```
 
-This installs the locked CPU dependencies in `.venv`, generates the Python API,
+This installs locked CPU dependencies in `.venv`, verifies the contract package,
 checks types and formatting, builds the Vite bundle and both Rust clients, and runs
-the CPU tests without live services. Cargo generates its own bindings. After a schema edit, run
-`.venv\Scripts\python.exe tools\generate.py` and rebuild the Rust workspace.
+the CPU tests without live services. Cargo generates its Rust bindings from the
+verified schemas. Python uses the installed `pythia_api.v1` modules directly.
 After UI edits, run `npm --prefix frontend run build` before
 `cargo build --workspace --locked`. Development executables refer to this checkout.
 Rebuild after moving it.
@@ -39,6 +46,47 @@ for every push in this clone, first check for existing hooks and then use
 `git config --local core.hooksPath .githooks`. Undo with
 `git config --local --unset core.hooksPath`. Never run unreviewed code
 from outside contributors on a machine holding sensitive data.
+
+### Shared contract package
+
+The [1.1.0 release](https://github.com/craigholland/pypythia-grpc/releases/tag/1.1.0)
+supplies all four v1 schemas, three synthetic fixtures and the Python bindings.
+The annotated tag resolves to `833f6d3c927588ddff0ade8a2f3ba8940ec114d1`.
+The wheel `pypythia_grpc-1.1.0-py3-none-any.whl` has SHA-256
+`d37d2a3e0be1bed9184d114f7ced17e5a30bca4955dd71583cb8986e977bd63a`.
+The application installs the `grpc` extra from the pinned public URL. It needs
+no sibling repository or Python protocol compiler.
+
+The [market client guide](docs/market-client.md) covers the typed catalog,
+quality and synchronized bar reads. A backend without this optional service
+leaves market data unavailable. Startup, health, events and diagnostics
+continue independently.
+
+The [offline chart comparison](docs/chart-trial.md) is a separate synthetic
+experiment. Neither candidate is required to build or run PyPythia.
+
+The first check in a clean checkout installs the release using `uv.lock`.
+For a clean offline retest, use a second fresh clone with the same caches and
+run `pwsh -NoProfile -File .\tools\check.ps1 -Offline`. For a package-only
+check in a prepared shell, run these commands from the checkout root.
+
+```powershell
+uv sync --locked --offline --python 3.15 --no-python-downloads --link-mode copy
+.\.venv\Scripts\python.exe -I -B tools\contracts.py --prepare
+```
+
+`tools/contract-release.json` records the reviewed wheel digest and SHA-256
+of every file under its `pythia_api/` directory. The verifier checks the
+pin and installed bytes without importing those modules. It creates the
+ignored `contracts/` tree only when absent. The shared Rust client build and
+the frontend test and build commands check the same files before use.
+Run the verifier without `--prepare` for a read-only comparison.
+
+When upgrading an older checkout, move any locally generated `pythia_api/`
+aside. Preserve any edits before moving a stale `contracts/` directory aside.
+Rerun the check to recreate it. If installed files differ, rebuild the
+affected environment from a trusted cache or the verified release. Never
+change the expected hashes to match an unexplained difference.
 
 ## Run a local diagnostic
 
@@ -86,8 +134,8 @@ from Settings or from the bottom status bar to manage the backend, run a
 worker check or retrieve a receipt. Navigation retains each section in the
 current window. Press **F11** to hide the title bar, status bar and optional
 panels in that window. Press **F11** again or choose **Exit focus** to return.
-Markets and Expression Designer reserve space for future tools. Regions
-marked **Under Development** have no research actions yet.
+Markets needs a published dataset and explicit development approval.
+Regions marked **Under Development** have no research actions yet.
 
 Use **Displays**, also available in Settings, to add Research windows and
 move them between connected displays. The primary window owns these controls.
@@ -159,15 +207,18 @@ On subsequent sessions restore the same environment, start PostgreSQL with
 may require repair and `& $cli reset` before starting. Check `State/state.json`
 and the backend, per-process JSONL and PostgreSQL logs in `Logs`. Keep the entire
 runtime directory confidential. RPC uses loopback TLS with separate bearer tokens.
-Any process with your Windows identity is within the trust boundary. The development
-certificate lasts 14 days. Use a fresh disposable runtime after expiry.
+Any process with your Windows identity is within the trust boundary. The supervisor renews the
+14-day loopback certificate automatically, including after extended downtime.
+See [certificate renewal and recovery](docs/loopback-renewal.md) for how this
+affects in-flight requests, saved results and explicit stops.
 
 ### Storage locations
 
 With only `PYPYTHIA_HOME` set, the three roots below are siblings under that
 directory. Each root must be new, outside Git and separate from the others.
 Initialization checks all three before creating them. A flat 0.1.0 home needs
-its original software. Choose a fresh home for this build. There is no migration.
+its original software. Use a fresh home for this build or follow the
+[synthetic 0.3.0 migration rehearsal](docs/migrations.md).
 
 | Default root | Contents |
 | --- | --- |
@@ -248,12 +299,22 @@ The new request `next` runs on B and returns `2147516416`. To switch back, use
 
 ### Existing development databases
 
-The ledger now binds receipts to caller scope and stable provider identity.
-For a previous separate-root runtime, back up the installation, stop the
-backend, leave PostgreSQL running and execute `& $python -m backend.database upgrade`.
-Follow the [upgrade and rollback procedure](docs/providers.md#identity-upgrade-and-rollback)
-before enabling a provider. Old provider receipts remain inaccessible until
-ownership is verified. Directory layouts are unchanged.
+The first move from a disposable 0.3.0 installation uses three separate
+roots and a new application login. Follow the
+[staging, rollback and cutover procedure](docs/migrations.md). Later
+compatible changes use numbered in-place upgrades with the backend stopped.
+Publication and activation require a current, available database. Keep
+[provider receipt ownership](docs/providers.md#identity-upgrade-and-rollback)
+intact across both paths.
+
+Schema step 3 adds permanent refusal and opening records. See the
+[exposure runbook](docs/exposure.md) for independent storage enrollment,
+outage handling and the restore checkpoint. Ordinary development access
+does not need a second disk.
+
+For a stopped synthetic installation, follow the [backup and restore
+runbook](docs/backup.md). It covers verified full copies, an independent
+exposure stream, recovery into empty roots and an opt-in two-disk test.
 
 ### Backend memory
 
@@ -366,8 +427,8 @@ The CLI and desktop check the API major, launch and `ENABLE_PYTHIA_CORE`
 before looking up a receipt, submitting a diagnostic or changing GPU state.
 A temporary provider outage in a matching deployment still allows ordinary CPU
 diagnostics.
-Regenerate the bindings and rebuild both clients together after the v1 launch
-field change. Both mutation RPCs now require the current health response's
+Rebuild both clients together after a contract package change.
+Both mutation RPCs require the current health response's
 `launch` in `x-pythia-launch` metadata. A replacement backend rejects an old
 request until the client reconnects and verifies the new launch.
 
@@ -415,7 +476,9 @@ test processes and stop the cluster. Run in a normal interactive Windows session
 that permits child processes to detach. Live checks also work with `-Offline`.
 
 For an optional CUDA 12.x installation, prepare a separate GPU environment before
-starting the backend. The CPU build has no CuPy requirement.
+starting the backend. Refresh it from the same lock on each contract upgrade.
+The GPU check verifies its installed bindings as well. The CPU build has no
+CuPy requirement.
 
 ```powershell
 $gpu = Join-Path $env:LOCALAPPDATA 'PyPythia\gpu-env'
@@ -438,13 +501,16 @@ and tests need no external provider configuration.
 
 - `frontend/` contains the React research shell, Grafloria diagnostics and Tauri host.
   `cli/` and Tauri use `client/` for request persistence and authenticated gRPC.
-- `contracts/proto/` defines the v1 API. `backend/server.py` wires up one
+- `contracts/proto/` holds verified copies of the released v1 API. `backend/server.py` wires up one
   backend process. Within it, `backend/api/` authenticates gRPC calls and
   translates requests and responses. `backend/research_engine/` coordinates
   diagnostic submissions, durable replay and status via injected capabilities.
   `backend/workers/host.py` owns the pool and optional provider lifecycle.
 - `backend/market_data/` publishes and verifies the immutable synthetic fixture.
-  `backend/domain/` defines diagnostic validation and retry rules, with packages
+  Its [monthly HistData adapter](docs/histdata.md) validates a synthetic ZIP
+  and reports quality without starting the runtime or publishing rows.
+  `backend/domain/` defines [FX time and replay rules](docs/market-time.md)
+  alongside diagnostic validation and retry rules, with packages
   reserved for expressions, indicators, strategy, backtesting and statistics.
 - `backend/adapters/` handles Windows locks and containment, supervision,
   runtime files, loopback transport and the PostgreSQL ledger. Host code and

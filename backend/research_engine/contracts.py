@@ -5,7 +5,44 @@ from typing import Protocol
 
 from backend.domain.capacity import Capacity, WorkerType
 from backend.domain.diagnostic import Diagnostic, Grant, Receipt, Stored
+from backend.domain.exposure import AccessEvent, AccessHistory
 from backend.domain.history import Cursor, EventPage, FeedStatus
+
+
+class MarketRead(Protocol):
+    """A cancellation check owning resources for at most one market page."""
+
+    def __call__(self) -> None:
+        """Raise CancelledRead when the caller is no longer waiting."""
+        ...
+
+    def close(self) -> None:
+        """Release this call's resources on every exit path."""
+        ...
+
+
+class ExposureStore(Protocol):
+    """Local append-only evidence. Failures raise ExposureFailure, never an access grant."""
+
+    def append(self, event: AccessEvent) -> None:
+        """Commit once or confirm an identical existing event."""
+        ...
+
+    def snapshot(self) -> AccessHistory:
+        """Read consistent events and the last verified independent checkpoint."""
+        ...
+
+    def accept(self, history: AccessHistory) -> None:
+        """Merge all missing events and checkpoint atomically, rejecting identity conflicts."""
+        ...
+
+
+class ExposureMirror(Protocol):
+    """Independent, durable evidence outside replaceable backup sets."""
+
+    def merge(self, local: AccessHistory, survivor: AccessHistory | None = None) -> AccessHistory:
+        """Verify both prefixes before committing their union, or raise ExposureFailure."""
+        ...
 
 
 class EventHistory(Protocol):

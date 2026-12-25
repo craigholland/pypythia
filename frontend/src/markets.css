@@ -1,0 +1,206 @@
+.notices summary,
+.holes summary,
+.notices a {
+  color: var(--teal);
+  cursor: pointer;
+}
+.notices a {
+  text-decoration: underline;
+}
+.notices pre {
+  white-space: pre-wrap;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.notices h4 {
+  font-weight: 600;
+  margin: 1rem 0;
+}
+.datasets {
+  padding: 0.65rem 1rem;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+  color: var(--soft);
+}
+.datasets:has(.quality) {
+  min-height: 18rem;
+}
+.panel:has(.quality) {
+  min-height: 22rem;
+}
+.datasets .quality {
+  padding: 0.7rem 0;
+}
+.datasets article {
+  border-top: 1px solid var(--line);
+  padding: 0.65rem 0;
+}
+.datasets [role="status"] > div {
+  margin-top: 0.6rem;
+}
+.datasets button,
+.dataset-picker button {
+  border: 1px solid var(--line);
+  background: var(--lift);
+  color: var(--teal);
+  margin: 0.2rem 0 0.55rem;
+}
+.board.snapshots {
+  grid-template-areas: "tools" "range" "charts" "transport";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr auto;
+  min-height: 36rem;
+}
+.dataset-picker,
+.transport,
+.snapshot-form,
+.quality {
+  background: var(--panel);
+  padding: 0.65rem 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: end;
+}
+.snapshots .dataset-picker {
+  min-height: 0;
+  justify-content: start;
+}
+.dataset-picker button {
+  margin: 0;
+}
+.snapshot-form {
+  grid-area: range;
+}
+.transport {
+  grid-area: transport;
+}
+.transport button {
+  border: 1px solid var(--line);
+  padding: 0.4rem 0.7rem;
+}
+.transport output {
+  color: var(--soft);
+  font-size: 0.85rem;
+  align-self: center;
+}
+.focused .board.snapshots {
+  display: grid;
+  grid-template-rows: 0 0 1fr auto;
+}
+.focused .transport {
+  padding-right: 8rem;
+}
+.focused .snapshots .charts {
+  height: auto;
+}
+.quality label,
+.snapshots label {
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.quality input,
+.snapshots select,
+.snapshots input {
+  padding: 0.42rem 0.6rem;
+  color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
+  background: var(--bg);
+  border-radius: 0.25rem;
+  border: 1px solid var(--line);
+  font:
+    0.95rem Consolas,
+    monospace;
+}
+.dataset-picker label:nth-child(2) {
+  flex: 1 1 19rem;
+}
+.quality input,
+.snapshots input {
+  width: 16.5rem;
+}
+.snapshots .snapshot-id {
+  font:
+    0.82rem Consolas,
+    monospace;
+  flex: 1 1 20rem;
+  overflow-wrap: anywhere;
+  color: var(--soft);
+  align-self: center;
+}
+.snapshots .charts {
+  min-height: 0;
+  overflow: auto;
+  grid-template-rows: repeat(2, minmax(15rem, 1fr));
+}
+.snapshots .charts.single,
+.snapshots .charts:has(> p) {
+  grid-template: 1fr / 1fr;
+}
+.snapshots .chart {
+  justify-content: start;
+  overflow: auto;
+  align-items: stretch;
+}
+.snapshots .chart h2 {
+  font-size: 0.9rem;
+  padding: 0.45rem 0.75rem;
+  flex: none;
+}
+.snapshots .chart h2 span {
+  text-transform: uppercase;
+  color: var(--soft);
+  font-size: 0.85rem;
+  letter-spacing: 0.04em;
+}
+.snapshots .charts > p,
+.snapshots .chart > p {
+  margin: auto;
+  text-align: center;
+  padding: 1rem;
+  color: var(--muted);
+}
+.snapshots .charts:has(> p) {
+  background: var(--bg);
+}
+.quote,
+.holes {
+  font:
+    0.8rem/1.5 Consolas,
+    monospace;
+  padding: 0 0.75rem 0.3rem;
+  color: var(--soft);
+  background: var(--bg);
+}
+.holes {
+  max-height: 5rem;
+  overflow: auto;
+  flex: none;
+}
+.quote .zoom {
+  float: right;
+  color: var(--teal);
+  border: 1px solid var(--line);
+  padding: 0.1rem 0.35rem;
+  margin-left: 0.4rem;
+}
+.candles {
+  width: 100%;
+  min-height: 7rem;
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+}
+.focused .snapshot-form {
+  display: none;
+}
+@media (max-width: 950px) {
+  .snapshots .charts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(3, minmax(16rem, 1fr));
+  }
+}

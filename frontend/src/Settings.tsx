@@ -1,5 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { version } from "../package.json";
+import notice from "../third-party/lightweight-charts-NOTICE.txt?raw";
+import charts from "../third-party/lightweight-charts-LICENSE.txt?raw";
+import canvas from "../third-party/fancy-canvas-LICENSE.txt?raw";
+import tslib from "../third-party/tslib-LICENSE.txt?raw";
 import { Icon } from "./Icon";
 import { MonitorMap } from "./MonitorMap";
 import { InboxPanel, type NotificationProps } from "./InboxPanel";
@@ -298,6 +302,24 @@ export function Settings({
             <h3>PyPythia · v{version}</h3>
             <p>Local research desktop for Windows</p>
             <p>Diagnostic checks use a synthetic dataset.</p>
+            <details className="notices">
+              <summary>Third-party notices</summary>
+              <p>Charts by TradingView</p>
+              <p>{notice}</p>
+              <a
+                href="https://www.tradingview.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                TradingView
+              </a>
+              <h4>Lightweight Charts 5.4.0</h4>
+              <pre>{charts}</pre>
+              <h4>fancy-canvas 2.1.0</h4>
+              <pre>{canvas}</pre>
+              <h4>tslib</h4>
+              <pre>{tslib}</pre>
+            </details>
           </>
         );
     }

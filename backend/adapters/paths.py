@@ -66,11 +66,11 @@ class Storage:
         return roots
 
     @classmethod
-    def configured(cls, settings: dict):
+    def configured(cls, settings: dict, expected: Path | None = None):
         """Reload persisted locations and refuse settings from another runtime."""
         saved = settings["roots"]
         roots = cls(*(Path(saved[key]) for key in ("runtime", "postgresql", "datasets")))
-        if roots.runtime != runtime_root():
+        if roots.runtime != (expected or runtime_root()):
             raise ValueError("Settings belong to another runtime")
         roots.validate()
         return roots
@@ -79,10 +79,12 @@ class Storage:
         """List roots in stable initialization order."""
         return self.runtime, self.postgresql, self.datasets
 
-    def initialize(self, protect):
+    def initialize(self, protect, *, allow_empty: bool = False):
         """Create and protect each fresh root before adding its internal directories."""
         for root in self.directories():
-            root.mkdir(parents=True)
+            root.mkdir(parents=True, exist_ok=allow_empty)
+            if root.resolve(strict=True) != root or root.is_junction() or any(root.iterdir()):
+                raise ValueError("Expected an empty storage directory")
             protect(root)
         for folder in ("Config", "Credentials", "State", "Logs", "Requests"):
             (self.runtime / folder).mkdir()
