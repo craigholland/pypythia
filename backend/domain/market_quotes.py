@@ -9,13 +9,42 @@ from backend.domain.market_time import AVAILABILITY_RULE, FxCalendar, ReplayCurs
 
 IMPORTER = "histdata-month-v1"
 GAP_THRESHOLD = timedelta(minutes=5)
+NONPOSITIVE_SECONDS = "nonpositive-second-labels"
 
 
 class SideOrder(StrEnum):
-    """One interpretation of both price columns for the entire source."""
+    """One interpretation of the two source price columns."""
 
     BID_FIRST = "bid-first"
     ASK_FIRST = "ask-first"
+
+    def at(self, row: int) -> SideOrder:
+        """Use the same layout for every physical row of a uniform source."""
+        return self
+
+    def bid_ask(self, first: Decimal, second: Decimal) -> tuple[Decimal, Decimal]:
+        """Read the two original values in the declared layout without sorting them."""
+        return (first, second) if self is SideOrder.BID_FIRST else (second, first)
+
+
+@dataclass(frozen=True)
+class SideSwitch:
+    """A reviewed boundary between two consecutive source column layouts."""
+
+    switch_row: int
+    before: SideOrder
+    after: SideOrder
+    review_sha256: str
+    evidence_sha256: str
+
+    def at(self, row: int) -> SideOrder:
+        """Resolve by original one-based row, independently of timestamp order."""
+        return self.before if row < self.switch_row else self.after
+
+    @property
+    def value(self) -> str:
+        """Bind both layouts and their first rows to the decoded digest."""
+        return f"{self.before.value}@1,{self.after.value}@{self.switch_row}"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -49,6 +78,7 @@ class Quarantine:
     source_sha256: str | None = None
     row_number: int | None = None
     finding: Finding = Finding.UNRESOLVED
+    source_rows: int | None = None
 
     def confirm_vendor_defect(self, reviewed_sha256: str) -> Quarantine:
         """Record an external determination for the same bytes without granting exclusion."""
@@ -63,7 +93,7 @@ class Quarantine:
 
 @dataclass(frozen=True)
 class Gap:
-    """Consecutive distinct observations separated by more than five minutes."""
+    """More than five minutes between observations or reviewed coverage boundaries."""
 
     before: datetime
     after: datetime
@@ -114,6 +144,56 @@ class Coverage:
 
 
 @dataclass(frozen=True)
+class AppliedCorrection:
+    """Price-free provenance included in the identity of corrected datasets."""
+
+    row: int
+    review_sha256: str
+    prices: bool
+    timestamp: bool
+
+
+@dataclass(frozen=True)
+class ReviewedRows:
+    """An approved contiguous physical run, independently of its time coverage."""
+
+    source_rows: int
+    first_row: int
+    last_row: int
+    first_stamp: str
+    last_stamp: str
+    reason: str
+    approval: str
+    review_sha256: str
+    evidence_sha256: str
+
+    @property
+    def count(self) -> int:
+        """Count every excluded physical row, including identical duplicates."""
+        return self.last_row - self.first_row + 1
+
+
+@dataclass(frozen=True)
+class RangeExclusion(ReviewedRows):
+    """Preserve the original single-interval representation for minute labels."""
+
+    start_us: int
+    end_us: int
+
+    @property
+    def intervals(self) -> tuple[tuple[int, int], ...]:
+        """Return the half-open interval occupied by the minute block."""
+        return ((self.start_us, self.end_us),)
+
+
+@dataclass(frozen=True)
+class SecondExclusion(ReviewedRows):
+    """Record separate half-open seconds with no enclosing exclusion interval."""
+
+    intervals: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
 class Quality:
     """Price-free evidence for one verified file and its decoded stream."""
 
@@ -123,7 +203,7 @@ class Quality:
     csv_sha256: str
     decoded_sha256: str
     calendar: str
-    order: SideOrder
+    order: SideOrder | SideSwitch
     fractional_digits: int
     price_scale: int
     volume_available: bool
@@ -132,6 +212,19 @@ class Quality:
     coverage: Coverage
     importer: str = IMPORTER
     availability: str = AVAILABILITY_RULE
+    corrections: tuple[AppliedCorrection, ...] = ()
+    exclusion: RangeExclusion | SecondExclusion | None = None
+
+    @property
+    def source_rows(self) -> int:
+        """Reserve sequence space for the entire original file."""
+        return self.rows if self.exclusion is None else self.exclusion.source_rows
+
+    def physical_row(self, ordinal: int) -> int:
+        """Map a one-based retained ordinal to the original one-based CSV row."""
+        if self.exclusion and ordinal >= self.exclusion.first_row:
+            return ordinal + self.exclusion.count
+        return ordinal
 
     def gap_to(self, following: Quality, calendar: FxCalendar) -> Gap | None:
         """Check coverage between ordered files, including entirely missing months."""

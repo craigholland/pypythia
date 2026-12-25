@@ -1,4 +1,4 @@
-# Reading synthetic market snapshots
+# Reading market snapshots
 
 The public backend serves the three [market RPCs](market-client.md) over the
 same authenticated connection as health and diagnostics. It handles a
@@ -14,6 +14,8 @@ and four ordered half-open ranges named `development`, `validation`,
 fields `start_us` and `end_us`. One approval covers all four instruments.
 Use a new revision for any change. Never infer authorization from the
 published dates. Do not configure real archives with the synthetic fixture.
+Use the separately [reviewed archive procedure](market-publication.md#reviewed-archives)
+for surveyed files. Both dataset kinds use the same development-only gate.
 
 A launch without a valid policy retains the existing diagnostic capability
 only. A configured launch advertises `market_snapshot_v1`. Losing approval
@@ -43,8 +45,13 @@ optional reader.
    The elapsed portion of a weekend is a scheduled closure. Missing open
    time over five minutes is a gap. A known exclusion is clipped to elapsed
    open time. Never use a future quote to finish a gap.
-5. Inspect quality separately. Counts use only each clipped source month.
-   They may include findings after the chart cursor. Never feed these totals
+5. Inspect quality separately. A partially excluded month can contribute
+   multiple ordered slices. Only the intersection with the requested
+   interval is returned. Each approved exclusion has zero quote counts.
+   Replay shows its elapsed open time as `APPROVED_EXCLUSION`. Time
+   between individual excluded seconds stays subject to ordinary open-time
+   and scheduled closure rules. Quality reports may include findings after
+   the chart cursor. Never feed these totals
    into replay, scale or chart labels.
 
 ## Resource bounds
@@ -66,11 +73,55 @@ batch decoding check cancellation as they progress.
   oversized requests. Read batches contain at most 2,048 rows. These are
   initial synthetic workload limits, pending real archive profiling.
 
+## Repeated catalog checks
+
+Each chart or inspection page opens its own PostgreSQL connection on the
+first permitted lookup and closes it on completion, failure or cancellation.
+Autocommit gives each check a fresh view. Reuse within that page rechecks
+the configured database, application role and schema. The reader still
+checks approval and the catalog before fetching, when opening a view and
+before delivery. Retry a failed read only after checking local approval,
+the database and the requested version.
+
+The backend retains up to eight immutable development projections per
+launch. A projection with more than 2,048 file descriptors and coverage
+segments combined is used without caching. Every lookup verifies the
+current row identity and PostgreSQL's SHA-256 of the stored manifest.
+Only a matching version, instrument, complete split and calendar can reuse
+a projection. A miss also verifies the full binary manifest locally.
+This cache retains no quotes, source reports, file handles or access grants.
+Opening a partition still verifies its bytes on the same handle used to read it.
+
+## Dense development histories
+
+The reader verifies the same permitted files and applies the inclusive
+time and sequence cutoff before reducing each bounded Arrow batch. In
+each five-minute bucket it keeps the first and last eligible source rows,
+every bid, ask and simultaneous spread extremum, and the exact count.
+It also splits at the requested edges. This preserves partial-bucket gap
+evidence and ensures that a future quote cannot affect the current view.
+The six session clocks share the five-minute grid for modern New York
+offsets. Pre-epoch timestamps use individual points.
+
+Only developing bars and elapsed gap checks use this projection. Inspection
+and single-step selection use the original rows. A step starts at the
+cursor timestamp so later observations in that same second remain eligible.
+No intermediate result survives the request outside the bounded snapshot
+cache. See [projection equivalence tests](../tests/test_market_projection.py).
+
 ## Verification
 
 Run the [locked local checks](../README.md#local-build-and-verification)
 with `-Offline` and again with `-Offline -Live`. The live tests use
 disposable PostgreSQL, a simulated unavailable backup location, a busy
 worker, actual TLS calls, locked database tables and cancelled requests.
-Separate reference replay, desktop and CLI acceptance and the real archive
-import remain outstanding.
+
+[Replay checks](../tests/test_live_replay.py) compare authenticated responses
+for all six clocks with a [tick-by-tick reference](../tests/replay_reference.py).
+It uses explicit UTC week openings and independent integer calculations.
+Only the opaque snapshot ID comes from the response. The fixture checks that
+changed future prices, gaps and duplicates cannot change an earlier view,
+including around monthly boundaries, weekend closures and both DST changes.
+It also delays final delivery, replaces a busy diagnostic worker after its
+job finishes and retries two previous versions after cache eviction.
+Desktop and CLI acceptance and the real archive comparison are separate.

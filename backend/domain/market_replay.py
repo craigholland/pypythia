@@ -51,6 +51,16 @@ class Tick:
 
 
 @dataclass(frozen=True, slots=True)
+class Contribution:
+    """One actual price pair and its share of a block's exact observation count."""
+
+    position: Position
+    bid: int
+    ask: int
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
 class Candle:
     """A complete market interval with its cursor-visible contents."""
 
@@ -94,6 +104,13 @@ class MarketView:
     months: tuple[MonthSlice, ...]
     ticks: Callable[[Period, Position | None], Iterable[Tick]]
     finals: Callable[[Period, Position, tuple[Timeframe, ...]], Iterable[tuple[Timeframe, Candle]]]
+    projection: Callable[[Period, Position], Iterable[Contribution]] | None = None
+
+    def contributions(self, span: Period, cursor: Position) -> Iterable[Contribution]:
+        """Keep inspection and next-quote selection on the original, unabridged source."""
+        if self.projection:
+            return self.projection(span, cursor)
+        return (Contribution(t.position, t.bid, t.ask, 1) for t in self.ticks(span, cursor))
 
 
 def inspect_month(
@@ -216,6 +233,12 @@ def _gaps(
                 while pair and pair[0] < end:
                     if pair[0] - last > _WIDTH:
                         result.append(Gap(Period(last, pair[0]), "NO_OBSERVATIONS"))
+                    if pair[1] >= end:
+                        # A short exclusion can split one five-minute bucket.
+                        # Keep its last point for the next imported slice.
+                        last = pair[0]
+                        pair = (pair[1], pair[1])
+                        break
                     last = pair[1]
                     pair = next(points, None)
                     if len(result) > MAX_ROWS:
@@ -230,7 +253,10 @@ def _advance(view: MarketView, q: Selection, calendar: FxCalendar) -> Position:
     """Find the next in-session position, even in a file with reversed source times."""
     assert q.cursor is not None
     best = None
-    for tick in view.ticks(q.period, None):
+    start = max(q.period.start_us, q.cursor[0])
+    if start >= q.period.end_us:
+        raise NoNextQuote
+    for tick in view.ticks(Period(start, q.period.end_us), None):
         if q.cursor < tick.position and (best is None or tick.position < best):
             if calendar.interval(instant(tick.position[0]), Timeframe.WEEK):
                 best = tick.position
@@ -272,7 +298,7 @@ def replay(
     developing: dict[tuple[Timeframe, int], tuple[Period, BarAccumulator]] = {}
     windows: dict[Timeframe, Period] = {}
     buckets: dict[int, tuple[int, int]] = {}
-    for tick in view.ticks(span, cursor):
+    for tick in view.contributions(span, cursor):
         at, seq = tick.position
         if tick.position > cursor or not span.start_us <= at < span.end_us:
             continue
@@ -292,7 +318,7 @@ def replay(
                 if len(developing) + len(completed) >= MAX_ROWS:
                     raise MarketLimit
                 developing[key] = (window, BarAccumulator(position, position, {}))
-            developing[key][1].observe(position, tick.bid, tick.ask)
+            developing[key][1].observe(position, tick.bid, tick.ask, tick.count)
         else:
             if q.period.start_us <= at < q.period.end_us:
                 first, last = buckets.get(at // _WIDTH, (at, at))

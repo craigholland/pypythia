@@ -14,10 +14,10 @@ from test_live_storage import DB, manage
 from test_live_workers import configure
 from test_market_publication import CALENDAR, PLAN, at, sources
 
-from backend.adapters import exposure, maintenance, runtime
+from backend.adapters import exposure, maintenance, market_store, runtime
 from backend.adapters.rpc import channel, metadata, serve
 from backend.api.market_access import Markets
-from backend.domain.errors import CancelledRead
+from backend.domain.errors import CancelledRead, MarketLimit
 from backend.domain.market_access import Development, ReadPolicy
 from backend.domain.market_replay import MarketView
 from backend.domain.market_time import AVAILABILITY_RULE
@@ -86,6 +86,56 @@ def cancel_blocked_reads(reader, platform, version, headers):
     assert not exposure.snapshot().events
 
 
+def test_catalog_rechecks_current_bytes_and_identity_on_hits(tmp_path, monkeypatch):
+    home = tmp_path / "Runtime"
+    monkeypatch.setenv("PYPYTHIA_RUNTIME", str(home))
+    call = market_store.CatalogRead(lambda: None)
+    try:
+        manage("init")
+        policy = asdict(ReadPolicy(PLAN.revision, *PLAN.periods))
+        runtime.write("settings.json", runtime.read("settings.json") | {"market_policy": policy})
+        version = publish(PLAN, CALENDAR, sources(tmp_path))
+        store = market_store.MarketStore(tmp_path / "Datasets", CALENDAR.identity)
+
+        def resolve():
+            return store.resolve(version, PLAN.instrument, call)
+
+        scope = resolve()
+        assert scope and resolve() is scope
+        connection = call.db
+        assert connection and connection.autocommit
+        # Alter only this isolated synthetic catalog, keeping the cache key unchanged.
+        with maintenance.administrator() as db:
+            db.execute("ALTER ROLE pythia_app NOLOGIN")
+            with pytest.raises(ValueError, match="role unavailable"):
+                resolve()
+            db.execute("ALTER ROLE pythia_app LOGIN")
+            digest = db.execute("SELECT digest FROM schema_history WHERE version=1").fetchone()[0]
+            db.execute("UPDATE schema_history SET digest='invalid' WHERE version=1")
+            with pytest.raises(ValueError, match="schema history"):
+                resolve()
+            db.execute("UPDATE schema_history SET digest=%s WHERE version=1", (digest,))
+            raw = db.execute("SELECT manifest FROM market_versions").fetchone()[0]
+            db.execute("UPDATE market_versions SET manifest=%s", (raw + b" ",))
+            with pytest.raises(ValueError, match="catalog identity"):
+                resolve()
+            db.execute("UPDATE market_versions SET manifest=convert_to(repeat('x',8388609),'UTF8')")
+            with pytest.raises(MarketLimit):
+                resolve()
+            db.execute("UPDATE market_versions SET manifest=%s, revision='changed'", (raw,))
+            with pytest.raises(ValueError, match="catalog identity"):
+                resolve()
+            db.execute("UPDATE market_versions SET revision=%s", (PLAN.revision,))
+            assert resolve() == scope
+            db.execute("DELETE FROM market_versions")
+            assert resolve() is None
+        assert call.db is connection
+    finally:
+        call.close()
+        cleanup(home, DB)
+    assert connection.closed
+
+
 def test_busy_worker_two_versions_and_disconnected_mirror(tmp_path, media, monkeypatch):
     home = tmp_path / "source" / "Runtime"
     try:
@@ -122,6 +172,7 @@ def test_busy_worker_two_versions_and_disconnected_mirror(tmp_path, media, monke
             assert unauth.value.code() == grpc.StatusCode.UNAUTHENTICATED
             first = call(reader.ListDatasets, listing)
             assert first.entries[0].key.version == min(a, b) and first.page.next
+            assert call(reader.ReadBars, bars(a, "warm")).series
             cancel_blocked_reads(reader, platform, a, headers)
             req = host.Submission(submission_id=str(uuid4()), dataset=diagnostic, executor="quartz")
             pause = proof.with_suffix(".pause")

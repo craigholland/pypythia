@@ -8,6 +8,7 @@ from threading import BoundedSemaphore, Lock
 from backend.domain.errors import MarketLimit
 from backend.domain.market_access import Permit, Position, ReadPolicy, Selection
 from backend.domain.market_replay import MarketView, Offer, Report, Series, inspect_month, replay
+from backend.research_engine.contracts import MarketRead
 from backend.research_engine.market_access import MarketAccess, Page, Slice
 
 type Check = Callable[[], None]
@@ -51,11 +52,13 @@ class MarketReader:
         access: MarketAccess,
         catalog: Callable[[ReadPolicy, Check], tuple[Offer, ...]],
         open_view: Callable[[Permit, Check], MarketView],
+        begin_read: Callable[[Check], MarketRead] | None = None,
     ):
         """Leave capacity for other RPCs by declining excess work without waiting."""
         self.access = access
         self.catalog = catalog
         self.open_view = open_view
+        self.begin_read = begin_read
         self._slots = BoundedSemaphore(3)
         self._lock = Lock()
         self._cache: OrderedDict[Permit, Result] = OrderedDict()
@@ -85,7 +88,7 @@ class MarketReader:
                 if result is not None:
                     self._cache.move_to_end(key)
             if result is None:
-                view = self.open_view(permit, check)
+                view = self.open_view(permit, scoped)
                 calendar = self.access.calendar
                 if query.cursor is not None:
                     cursor, series = replay(view, query, calendar, check)
@@ -100,7 +103,13 @@ class MarketReader:
 
         try:
             check()
-            page = self.access.read(query, token, fetch, check=check)
+            call = self.begin_read(check) if self.begin_read else None
+            scoped = call if call is not None else check
+            try:
+                page = self.access.read(query, token, fetch, check=scoped)
+            finally:
+                if call is not None:
+                    call.close()
             check()
             if pending is not None:
                 key, result = pending

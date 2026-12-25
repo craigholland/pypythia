@@ -9,6 +9,18 @@ from backend.domain.exposure import AccessEvent, AccessHistory
 from backend.domain.history import Cursor, EventPage, FeedStatus
 
 
+class MarketRead(Protocol):
+    """A cancellation check owning resources for at most one market page."""
+
+    def __call__(self) -> None:
+        """Raise CancelledRead when the caller is no longer waiting."""
+        ...
+
+    def close(self) -> None:
+        """Release this call's resources on every exit path."""
+        ...
+
+
 class ExposureStore(Protocol):
     """Local append-only evidence. Failures raise ExposureFailure, never an access grant."""
 

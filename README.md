@@ -5,8 +5,11 @@ runtime with a fixed dataset of 65,536 integers. The desktop and CLI connect to 
 backend. You can run the entire CPU path from this checkout alone.
 
 An optional [market reader](docs/market-reader.md) serves authorized synthetic
-market snapshots on that same backend. The desktop Markets controls and
-operator archive import are still pending.
+market snapshots on that same backend. Use Overview for version and quality
+inspection and Markets to [seek, step or play](docs/market-client.md#replay-in-markets)
+one or six charts per window. The [market client guide](docs/market-client.md)
+also describes the matching read-only CLI commands. The operator archive
+import remains separate.
 
 ## Local build and verification
 
@@ -131,8 +134,8 @@ from Settings or from the bottom status bar to manage the backend, run a
 worker check or retrieve a receipt. Navigation retains each section in the
 current window. Press **F11** to hide the title bar, status bar and optional
 panels in that window. Press **F11** again or choose **Exit focus** to return.
-Markets and Expression Designer reserve space for future tools. Regions
-marked **Under Development** have no research actions yet.
+Markets needs a published dataset and explicit development approval.
+Regions marked **Under Development** have no research actions yet.
 
 Use **Displays**, also available in Settings, to add Research windows and
 move them between connected displays. The primary window owns these controls.

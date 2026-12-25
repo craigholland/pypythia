@@ -145,6 +145,8 @@ fn main() {
             desktop::desktop_ready,
             subscribe,
             unsubscribe,
+            runtime::market::market_read,
+            runtime::market::cancel_bars,
             operate,
             mounted
         ])

@@ -1,23 +1,16 @@
 """Build exact bid, ask and per-observation spread bars within approved periods."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 from backend.domain.exposure import INSTRUMENTS, Period
 from backend.domain.market_quotes import GAP_THRESHOLD, Quote
 from backend.domain.market_time import BarInterval, FxCalendar, ReplayCursor, Timeframe
+from backend.domain.market_time import micros as micros
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _US = timedelta(microseconds=1)
 PERIOD_IDS = ("development", "validation", "protected-1", "protected-2")
-
-
-def micros(instant: datetime) -> int:
-    """Convert a normalized instant to signed UTC microseconds without floating point."""
-    if instant.tzinfo is not UTC:
-        raise ValueError("Expected UTC")
-    return (instant - _EPOCH) // _US
 
 
 def scaled(value: Decimal, scale: int) -> int:
@@ -72,8 +65,10 @@ class BarAccumulator:
     prices: dict[str, int]
     count: int = 0
 
-    def observe(self, position: ReplayCursor, bid: int, ask: int) -> None:
-        """Update the three sets of OHLC values from one simultaneous pair."""
+    def observe(self, position: ReplayCursor, bid: int, ask: int, count: int = 1) -> None:
+        """Update extrema from an actual pair, accounting for any interior observations."""
+        if count < 1:
+            raise ValueError("Expected a positive observation count")
         for name, value in (("bid", bid), ("ask", ask), ("spread", ask - bid)):
             if position <= self.first:
                 self.prices[name + "_open"] = value
@@ -83,7 +78,22 @@ class BarAccumulator:
             self.prices[name + "_low"] = min(value, self.prices.get(name + "_low", value))
         self.first = min(self.first, position)
         self.last = max(self.last, position)
-        self.count += 1
+        self.count += count
+
+    def extend(self, later: BarAccumulator) -> None:
+        """Combine non-overlapping source months, preserving simultaneous spread extrema."""
+        if later.first <= self.last:
+            raise ValueError("Overlapping monthly observations")
+        for name in ("bid", "ask", "spread"):
+            low, high, close = (f"{name}_{field}" for field in ("low", "high", "close"))
+            self.prices[low] = min(self.prices[low], later.prices[low])
+            self.prices[high] = max(self.prices[high], later.prices[high])
+            self.prices[close] = later.prices[close]
+        self.last = later.last
+        self.count += later.count
+
+
+type MonthlyBars = dict[tuple[str, Timeframe, int, int], BarAccumulator]
 
 
 class CompletedBars:
@@ -95,7 +105,20 @@ class CompletedBars:
         self.plan = plan
         self.begin = begin
         self._current: dict[Timeframe, BarInterval] = {}
-        self._bars: dict[tuple[str, Timeframe, int, int], BarAccumulator] = {}
+        self._bars: MonthlyBars = {}
+
+    def take_month(self) -> MonthlyBars:
+        """Transfer a month's accumulators without serializing calendar rules or source ticks."""
+        partials, self._bars = self._bars, {}
+        return partials
+
+    def extend(self, partials: MonthlyBars) -> None:
+        """Join candles spanning the source boundary before evaluating readiness and gaps."""
+        for key, partial in partials.items():
+            if key in self._bars:
+                self._bars[key].extend(partial)
+            else:
+                self._bars[key] = partial
 
     def observe(self, quote: Quote, period_id: str, bid: int, ask: int) -> None:
         """Retain outside-session ticks only in the tick stream. Never split a candle."""
@@ -117,7 +140,7 @@ class CompletedBars:
                 bar = self._bars[key] = BarAccumulator(quote.position, quote.position, {})
             bar.observe(quote.position, bid, ask)
 
-    def finish(self, through: int, holes: list[Period]):
+    def finish(self, through: int, holes: list[Period], exclusions: list[Period]):
         """Emit closed intervals in stable order after every contributing month is known.
 
         Gaps are inspection evidence. Only a gap known by the close can
@@ -137,6 +160,7 @@ class CompletedBars:
                 first - start > threshold
                 or end - last > threshold
                 or any(first <= h.start_us and h.end_us <= last for h in holes)
+                or any(start < gap.end_us and gap.start_us < end for gap in exclusions)
             )
             yield (
                 period,

@@ -13,7 +13,7 @@ from test_market_access import host as host
 from backend.adapters.development_files import FileRecord
 from backend.adapters.market_parquet import TICKS
 from backend.adapters.market_store import _Partitions
-from backend.domain.errors import MarketLimit, NoNextQuote, ReadDenied, StaleRead
+from backend.domain.errors import ExposureFailure, MarketLimit, NoNextQuote, ReadDenied, StaleRead
 from backend.domain.exposure import Period
 from backend.domain.market_access import Permit
 from backend.domain.market_replay import Candle, Gap, MarketView, MonthSlice, Offer, Tick, replay
@@ -111,6 +111,26 @@ def test_revoked_during_last_resolution_never_releases_results(host, cached):
     assert bool(reader._cache) == cached
 
 
+def test_weekly_request_with_failed_audit_cannot_reach_storage(host, monkeypatch):
+    access, local, resolve, _ = host
+    audit = Mock(side_effect=ExposureFailure)
+    monkeypatch.setattr(local, "append", audit)
+    open_view = Mock(return_value=view([tick(OPEN, 0)]))
+    reader = MarketReader(access, Mock(), open_view)
+    weekly = replace(REQUEST, clocks=(Timeframe.WEEK,))
+    with pytest.raises(ReadDenied):
+        reader.read(weekly, b"", Mock())
+    audit.assert_called_once()
+    assert audit.call_args.args[0].period == Period(OPEN, OPEN + 120 * HOUR)
+    resolve.assert_not_called()
+    open_view.assert_not_called()
+    assert not reader._cache
+    allowed = reader.read(REQUEST, b"", Mock())
+    assert allowed.data.value.series[0].rows[0].count == 1
+    open_view.assert_called_once()
+    audit.assert_called_once()
+
+
 def test_bounded_snapshot_and_cross_method_conflicts(host):
     access, _, _, policy = host
     offer = Offer(DEVELOPMENT, 4)
@@ -201,9 +221,41 @@ def test_nonmonotonic_groups_and_ties_keep_exact_rows(tmp_path, statistics):
     permit = Permit("desktop", "test", REQUEST, REQUEST.period, DEVELOPMENT)
     data = _Partitions(tmp_path, permit, (file,), lambda: None)
     span = Period(OPEN + 2, OPEN + 5)
+    assert [row["source_sequence"] for row in data._rows("ticks", span, None)] == [1, 4]
     assert [t.position[1] for t in data.ticks(span, (OPEN + 2, 4))] == [1, 4]
     assert [t.position[1] for t in data.ticks(span, (OPEN + 2, 3))] == [1]
     assert list(data.ticks(Period(OPEN + 20, OPEN + 21), None)) == []
+
+
+def test_batch_filter_keeps_straddling_bars_and_defers_finality(tmp_path, monkeypatch):
+    permit = Permit("desktop", "test", REQUEST, REQUEST.period, DEVELOPMENT)
+    data = _Partitions(tmp_path, permit, (), lambda: None)
+    span = Period(OPEN + 2, OPEN + 5)
+    batch = pa.record_batch(
+        {
+            "start_us": [OPEN + i for i in (0, 5, 1, 3, 0, 4)],
+            "end_us": [OPEN + i for i in (2, 6, 3, 4, 7, 5)],
+            "available_us": [OPEN + i for i in (2, 6, 3, 4, 7, 5)],
+            "available_sequence": [0, 0, 0, 0, 0, 9],
+            "timeframe": [Timeframe.HOUR.value] * 6,
+            "quote_count": list(range(1, 7)),
+        }
+    )
+    monkeypatch.setattr(data, "_batches", lambda *_: (batch.slice(0, 2), batch.slice(2)))
+    assert [row["quote_count"] for row in data._rows("bars", span, None)] == [3, 4, 5, 6]
+    clocks = (Timeframe.HOUR,)
+    assert [c.count for _, c in data.finals(span, (OPEN + 5, 8), clocks)] == [3, 4]
+    assert [c.count for _, c in data.finals(span, (OPEN + 5, 9), clocks)] == [3, 4, 6]
+
+
+@pytest.mark.parametrize("kind, column", [("ticks", "available_us"), ("bars", "end_us")])
+def test_batch_filter_rejects_null_boundaries(tmp_path, monkeypatch, kind, column):
+    permit = Permit("desktop", "test", REQUEST, REQUEST.period, DEVELOPMENT)
+    data = _Partitions(tmp_path, permit, (), lambda: None)
+    batch = pa.record_batch({"start_us": [OPEN], column: [None]})
+    monkeypatch.setattr(data, "_batches", lambda *_: (batch,))
+    with pytest.raises(ReadDenied):
+        list(data._rows(kind, REQUEST.period, None))
 
 
 def test_excessive_ranges_and_invalid_final_rows_are_rejected():
