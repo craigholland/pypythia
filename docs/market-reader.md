@@ -73,6 +73,25 @@ batch decoding check cancellation as they progress.
   oversized requests. Read batches contain at most 2,048 rows. These are
   initial synthetic workload limits, pending real archive profiling.
 
+## Repeated catalog checks
+
+Each chart or inspection page opens its own PostgreSQL connection on the
+first permitted lookup and closes it on completion, failure or cancellation.
+Autocommit gives each check a fresh view. Reuse within that page rechecks
+the configured database, application role and schema. The reader still
+checks approval and the catalog before fetching, when opening a view and
+before delivery. Retry a failed read only after checking local approval,
+the database and the requested version.
+
+The backend retains up to eight immutable development projections per
+launch. A projection with more than 2,048 file descriptors and coverage
+segments combined is used without caching. Every lookup verifies the
+current row identity and PostgreSQL's SHA-256 of the stored manifest.
+Only a matching version, instrument, complete split and calendar can reuse
+a projection. A miss also verifies the full binary manifest locally.
+This cache retains no quotes, source reports, file handles or access grants.
+Opening a partition still verifies its bytes on the same handle used to read it.
+
 ## Dense development histories
 
 The reader verifies the same permitted files and applies the inclusive

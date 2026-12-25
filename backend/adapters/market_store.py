@@ -2,14 +2,18 @@
 
 import hashlib
 import json
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 
 import psycopg
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from backend.adapters import runtime
+from backend.adapters import runtime, schema
 from backend.adapters.development_files import FileRecord, development_file
 from backend.adapters.market_parquet import SCHEMAS
 from backend.adapters.market_projection import contributions
@@ -22,9 +26,12 @@ from backend.domain.market_replay import Candle, Contribution, MarketView, Month
 from backend.domain.market_time import ARCHIVE_RULE, AVAILABILITY_RULE, Timeframe
 
 # Bound transport before libpq allocates a result. Stream catalog rows one at a time.
-_SELECT = """SELECT version,instrument,revision,
-    CASE WHEN octet_length(manifest)<=8388608 THEN manifest END
+_ROW = """SELECT version,instrument,revision,
+    CASE WHEN octet_length(manifest)<=8388608 THEN {payload} END
     FROM market_versions """
+_SELECT = _ROW.format(payload="manifest")
+_IDENTITY = _ROW.format(payload="pg_catalog.sha256(manifest)")
+_MATCH = "WHERE version=%s AND instrument=%s"
 
 
 def _connection(check: Callable[[], None] | None):
@@ -50,6 +57,46 @@ def _connection(check: Callable[[], None] | None):
         db.execute("SET lock_timeout='1500ms'")
 
     return runtime.connection(on_connect=bind)
+
+
+@dataclass
+class CatalogRead:
+    """One admitted page. Acquire the cancellable connection only after authorization."""
+
+    check: Callable[[], None]
+    db: psycopg.Connection | None = field(default=None, init=False, repr=False)
+
+    def __call__(self) -> None:
+        """Propagate cancellation to all storage operations."""
+        self.check()
+
+    def connection(self) -> psycopg.Connection:
+        """Use a fresh statement snapshot and revalidate the login on every reuse."""
+        self.check()
+        if self.db is None:
+            self.db = _connection(self.check)
+        else:
+            settings = runtime.read("settings.json")
+            runtime.require_active(settings)
+            if self.db.info.port != settings["pgport"]:
+                raise ValueError("Database changed")
+            schema.version(self.db, current=True)
+            self.check()
+            login = self.db.execute(
+                "SELECT current_user, current_database() FROM pg_catalog.pg_roles "
+                "WHERE rolname=current_user AND rolcanlogin "
+                "AND (rolvaliduntil IS NULL OR rolvaliduntil > CURRENT_TIMESTAMP) "
+                "AND has_database_privilege(current_database(),'CONNECT')"
+            ).fetchone()
+            self.check()
+            if login != (schema.APPLICATION, schema.DATABASE):
+                raise ValueError("Database role unavailable")
+        return self.db
+
+    def close(self) -> None:
+        """Release only the current page's connection, including on cancellation."""
+        if self.db is not None:
+            self.db.close()
 
 
 def policy() -> ReadPolicy | None:
@@ -165,6 +212,52 @@ def _slices(meta: dict, span: Period) -> Iterator[MonthSlice]:
                 yield MonthSlice(Period(max(a, span.start_us), min(b, span.end_us)), kind)
 
 
+@dataclass(frozen=True, slots=True)
+class _Projection:
+    """Retain only immutable development descriptors, never prices or quality reports."""
+
+    offer: Offer
+    approval: ReadPolicy
+    records: tuple[FileRecord, ...]
+    months: tuple[MonthSlice, ...]
+
+    def coverage(self, span: Period) -> tuple[MonthSlice, ...]:
+        """Clip each approved or missing segment to this request independently."""
+        return tuple(
+            MonthSlice(
+                Period(max(m.period.start_us, span.start_us), min(m.period.end_us, span.end_us)),
+                m.disposition,
+            )
+            for m in self.months
+            if m.period.overlaps(span)
+        )
+
+
+def _project(approval: ReadPolicy, offer: Offer, meta: dict) -> _Projection:
+    """Discard nondevelopment partitions and all source and review details."""
+    scope = offer.scope
+    records = tuple(
+        FileRecord(
+            scope.version,
+            scope.instrument,
+            f["access"],
+            f["period_id"],
+            Period(f["start_us"], f["end_us"]),
+            f["name"],
+            f["sha256"],
+        )
+        for f in meta["files"]
+        if f["period_id"] == "development"
+    )
+    months = tuple(_slices(meta, scope.period))
+    if any(
+        f.access != "development" or not isinstance(f.name, str) or not isinstance(f.digest, str)
+        for f in records
+    ) or any(not isinstance(m.disposition, str) for m in months):
+        raise ValueError("Invalid development descriptors")
+    return _Projection(offer, approval, records, months)
+
+
 class MarketStore:
     """Isolate PostgreSQL and Parquet from authorization and replay arithmetic."""
 
@@ -172,6 +265,8 @@ class MarketStore:
         """Bind only local storage and a pinned calendar."""
         self.datasets = datasets
         self.calendar_id = calendar_id
+        self._lock = Lock()
+        self._metadata: OrderedDict[tuple[str, str, ReadPolicy, str], _Projection] = OrderedDict()
 
     def catalog(self, approval: ReadPolicy, check: Callable[[], None]) -> tuple[Offer, ...]:
         """Materialize a bounded price-free list from one database snapshot."""
@@ -193,23 +288,62 @@ class MarketStore:
 
     def _get(
         self, version: str, instrument: str, check: Callable[[], None] | None
-    ) -> tuple[Offer, dict] | None:
-        """Consult the requested version only. Never resolve the active diagnostic alias."""
+    ) -> _Projection | None:
+        """Check the current catalog bytes before reusing any launch-local metadata.
+
+        PostgreSQL hashes the actual bounded value on every lookup. A cold read
+        checks the full binary value again in case the row changed between queries.
+        Never hold the cache lock over database, decoding or cancellation work.
+        """
         approval = policy()
         if approval is None:
             raise ValueError("Approval unavailable")
+        key = (version, instrument, approval, self.calendar_id)
         try:
-            with _connection(check) as db:
-                row = db.execute(
-                    _SELECT + "WHERE version=%s AND instrument=%s", (version, instrument)
+            with (
+                nullcontext(check.connection())
+                if isinstance(check, CatalogRead)
+                else _connection(check)
+            ) as db:
+                proof = db.execute(
+                    _IDENTITY + _MATCH, (version, instrument), binary=True
                 ).fetchone()
+                if check:
+                    check()
+                if not proof:
+                    return None
+                if proof[3] is None:
+                    raise MarketLimit
+                if (
+                    proof[:3] != (version, instrument, approval.revision)
+                    or proof[3].hex() != version
+                ):
+                    raise ValueError("Invalid catalog identity")
+                with self._lock:
+                    cached = self._metadata.get(key)
+                    if cached is not None:
+                        self._metadata.move_to_end(key)
+                        return cached
+                row = db.execute(_SELECT + _MATCH, (version, instrument), binary=True).fetchone()
+            if check:
+                check()
             if not row:
                 return None
+            if row[:3] != proof[:3]:
+                raise ValueError("Changed catalog identity")
             matched = _offer(row, approval, self.calendar_id)
             if not matched:
                 raise ValueError("Ineligible market metadata")
-            return matched
-        except (psycopg.Error, KeyError, TypeError) as error:
+            result = _project(approval, *matched)
+            if check:
+                check()
+            if len(result.records) + len(result.months) <= 2048:
+                with self._lock:
+                    self._metadata[key] = result
+                    if len(self._metadata) > 8:
+                        self._metadata.popitem(last=False)
+            return result
+        except (psycopg.Error, KeyError, TypeError, ReadDenied) as error:
             if check:
                 check()
             raise ValueError("Catalog unavailable") from error
@@ -219,35 +353,20 @@ class MarketStore:
     ) -> Development | None:
         """Supply the gate with price-free information and no file handles."""
         result = self._get(version, instrument, check)
-        return result[0].scope if result else None
+        return result.offer.scope if result else None
 
     def open(self, permit: Permit, check: Callable[[], None]) -> MarketView:
         """Discard all restricted records and whole-month quality before passing the view."""
         try:
             scope = permit.dataset
             current = self._get(scope.version, scope.instrument, check)
-            if not current or current[0].scope != scope:
+            if not current or current.offer.scope != scope or policy() != current.approval:
                 raise ReadDenied
-            offer, meta = current
-            records = tuple(
-                FileRecord(
-                    scope.version,
-                    scope.instrument,
-                    f["access"],
-                    f["period_id"],
-                    Period(f["start_us"], f["end_us"]),
-                    f["name"],
-                    f["sha256"],
-                )
-                for f in meta["files"]
-                if f["period_id"] == "development"
-            )
-            span = permit.selection.period
-            months = tuple(_slices(meta, span))
+            months = current.coverage(permit.selection.period)
         except KeyError, TypeError, ValueError:
             raise ReadDenied from None
-        parts = _Partitions(self.datasets, permit, records, check)
-        return MarketView(offer.scale, months, parts.ticks, parts.finals, parts.projection)
+        parts = _Partitions(self.datasets, permit, current.records, check)
+        return MarketView(current.offer.scale, months, parts.ticks, parts.finals, parts.projection)
 
 
 class _Partitions:

@@ -42,7 +42,7 @@ def _markets(storage: Storage, launch: str, history: Exposure) -> MarketReader |
         lambda: time.time_ns() // 1000,
         exposure.observed_us,
     )
-    return MarketReader(access, store.catalog, store.open)
+    return MarketReader(access, store.catalog, store.open, market_store.CatalogRead)
 
 
 def main():
